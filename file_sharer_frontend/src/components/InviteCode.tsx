@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
+import { appUrl as getAppUrl } from '@/lib/publicConfig';
 import { FiCopy, FiCheck, FiLink, FiLock, FiMaximize2, FiX, FiClock } from 'react-icons/fi';
 
 interface InviteCodeProps {
@@ -23,10 +24,10 @@ export default function InviteCode({ port, secondsRemaining }: InviteCodeProps) 
   const [appUrl, setAppUrl] = useState('');
 
   useEffect(() => {
-    setAppUrl(process.env.NEXT_PUBLIC_APP_URL || window.location.origin);
+    setAppUrl(getAppUrl());
   }, []);
 
-  if (!port) return null;
+  if (!port || !appUrl) return null;
 
   const shareableLink = `${appUrl}/d/${port}`;
 
@@ -50,7 +51,7 @@ export default function InviteCode({ port, secondsRemaining }: InviteCodeProps) 
           <h3 className="text-lg font-semibold text-green-800">Ready to Share!</h3>
         </div>
         <p className="text-sm text-green-600 mb-4">
-          Share this code or link. Keep this tab open until the transfer completes.
+          Share this private code or link only with your intended receiver. Keep this tab open.
         </p>
 
         {typeof secondsRemaining === 'number' && (
@@ -81,7 +82,7 @@ export default function InviteCode({ port, secondsRemaining }: InviteCodeProps) 
           <div className="flex-1 flex flex-col gap-2 min-w-0">
             {/* Code row */}
             <div className="flex items-center">
-              <div className="flex-1 bg-white p-2.5 rounded-l-md border border-r-0 border-gray-300 font-mono text-lg font-bold text-gray-800 truncate">
+              <div className="flex-1 bg-white p-2.5 rounded-l-md border border-r-0 border-gray-300 font-mono text-sm font-bold text-gray-800 break-all min-w-0">
                 {port}
               </div>
               <button

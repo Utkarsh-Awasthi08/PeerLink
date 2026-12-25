@@ -1,7 +1,22 @@
 services:
   - type: web
     name: my-peer-link-backend
+    # Docker is the runtime environment — Render builds and runs the image defined in Dockerfile.
+    # This means the JVM flags, port binding, and health check are all controlled by our Dockerfile,
+    # not by Render's default build system.
     env: docker
+    # Free tier — Render may run multiple instances of this container under load.
+    # This is the exact reason Redis Pub/Sub is needed: if Peer A and Peer B land on
+    # different instances, their WebSocket sessions are in different process memories.
+    # Redis is the shared channel that lets any instance forward a message to any other instance.
     plan: free
     # The build command is now handled by the Dockerfile
     # The start command is also in the Dockerfile's CMD
+    healthCheckPath: /ready
+    envVars:
+      - key: REDIS_URL
+        sync: false
+      - key: PEERLINK_ALLOWED_ORIGINS
+        value: https://p2p-peer-link.vercel.app
+      - key: PEERLINK_TRUST_FORWARDED_FOR
+        value: "true"

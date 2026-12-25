@@ -135,7 +135,11 @@ export default function Home() {
   const isErr = (s: string) =>
     s.toLowerCase().includes('disconnect') ||
     s.toLowerCase().includes('error') ||
-    s.toLowerCase().includes('fail');
+    s.toLowerCase().includes('fail') ||
+    s.toLowerCase().includes('rejected') ||
+    s.toLowerCase().includes('unavailable') ||
+    s.toLowerCase().includes('capacity') ||
+    s.toLowerCase().includes('timed out');
 
   return (
     <div id="transfer" className="min-h-screen bg-[#eef2ff] font-sans">

@@ -5,7 +5,11 @@ services:
     plan: free
     rootDir: file_sharer_backend
     dockerfilePath: Dockerfile
-    healthCheckPath: /health
+    healthCheckPath: /ready
     envVars:
       - key: REDIS_URL
         sync: false
+      - key: PEERLINK_ALLOWED_ORIGINS
+        value: https://p2p-peer-link.vercel.app
+      - key: PEERLINK_TRUST_FORWARDED_FOR
+        value: "true"

@@ -1,17 +1,12 @@
 package com.peerlink.backend.model;
 
-public class SignalingMessage {
-    private String type; // "offer", "answer", "ice-candidate", "join"
-    private String code;
-    private String role; // "sender", "receiver"
-    private Object payload;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.databind.JsonNode;
 
-    public String getType() { return type; }
-    public void setType(String type) { this.type = type; }
-    public String getCode() { return code; }
-    public void setCode(String code) { this.code = code; }
-    public String getRole() { return role; }
-    public void setRole(String role) { this.role = role; }
-    public Object getPayload() { return payload; }
-    public void setPayload(Object payload) { this.payload = payload; }
+/** Browser-facing signaling protocol. Session ownership is kept separately on the server. */
+@JsonInclude(JsonInclude.Include.NON_NULL)
+public record SignalingMessage(String type, String code, String role, JsonNode payload) {
+    public static SignalingMessage control(String type, String code, String role) {
+        return new SignalingMessage(type, code, role, null);
+    }
 }

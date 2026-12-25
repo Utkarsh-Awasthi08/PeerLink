@@ -24,7 +24,7 @@ const FAQS = [
   },
   {
     q: 'Do I need to create an account or install anything?',
-    a: `No account, no app, no browser extension — nothing. PeerLink is a standard web app that runs entirely inside your browser tab. The sender opens the site, drops files, and shares a 5-digit code. The receiver enters the code (or follows the share link). That's the entire setup. Both parties need a modern browser (Chrome 89+, Edge 89+, Firefox 78+, Safari 15.4+).`,
+    a: `No account, no app, no browser extension — nothing. PeerLink is a standard web app that runs entirely inside your browser tab. The sender opens the site, drops files, and shares a secure 32-character invite code. The receiver enters the code (or follows the share link). That's the entire setup. Both parties need a modern browser (Chrome 89+, Edge 89+, Firefox 78+, Safari 15.4+).`,
   },
   {
     q: 'What happens if one device loses connection mid-transfer?',

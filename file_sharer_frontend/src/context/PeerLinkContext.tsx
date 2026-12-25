@@ -120,13 +120,11 @@ export function PeerLinkProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const handleShare = useCallback(() => {
-    setSelectedFiles(prev => {
-      if (prev.length === 0) return prev;
-      setIsSharing(true);
-      senderRef.current.connect(generateCode());
-      return prev;
-    });
-  }, []);
+    if (selectedFiles.length === 0) return;
+    setIsSharing(true);
+    senderRef.current.shareFiles(selectedFiles);
+    senderRef.current.connect(generateCode());
+  }, [selectedFiles]);
 
   const handleCancelShare = useCallback(() => {
     senderRef.current.disconnect();

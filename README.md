@@ -27,9 +27,9 @@ By leveraging WebRTC for direct data streaming, native browser storage engines (
 *   **OPFS (Origin Private File System) Fallback (Mobile & Safari):** For browsers that do not support the File System Access API (iOS Safari, Android Chrome, Brave Shields), PeerLink streams chunks directly into the browser's hidden, sandboxed OPFS drive. Once complete, the file is seamlessly extracted to the user's Downloads folder without RAM crashes.
 *   **Native End-to-End Encryption (E2EE):** Every data channel packet is inherently protected using **WebRTC DTLS** (Datagram Transport Layer Security) with SCTP. File content never passes through an intermediate server, and all cryptographic handshakes occur directly between browsers.
 *   **Pause & Resume:** Transfers can be paused and resumed on the fly. The transfer loop pauses without dropping the WebRTC channel, maintaining sync between sender and receiver.
-*   **Frictionless Sharing:** Instantly generate shareable links (e.g., `/d/12345`) and **QR Codes**. The receiver scans or opens the link to start downloading immediately.
+*   **Frictionless Sharing:** Instantly generate shareable links (with a 32-character random invite code) and **QR Codes**. The receiver scans or opens the link to start downloading immediately.
 *   **Real-Time Progress & Transfer Metrics:** Live transfer speeds (MB/s), ETA calculations, individual file progress bars, and transfer status indicators.
-*   **Signaling Protection:** The Spring Boot backend uses **Bucket4j** token-bucket rate limiting to prevent signaling spam, combined with an aggressive **10-minute idle connection reaper** to keep backend memory footprint negligible.
+*   **Signaling Protection:** The Spring Boot backend uses **Bucket4j** token-bucket rate limiting to prevent signaling spam, combined with a **5-minute signaling connection expiry** to keep backend memory footprint negligible.
 
 ---
 
@@ -60,7 +60,7 @@ Traditional browser file downloads accumulate chunks in JavaScript memory (`Blob
 
 ### 3. Backpressure Management & 256 KB Slicing
 *   **Direct Slicing:** The sender slices chunks from the local `File` object using `file.slice()` without loading entire files into memory.
-*   **Flow Control:** To prevent network buffer overflow, the sender monitors `RTCDataChannel.bufferedAmount`. If it exceeds a 1 MB high-water threshold, transmission pauses until the `onbufferedamountlow` event fires.
+*   **Flow Control:** To prevent network buffer overflow, the sender monitors `RTCDataChannel.bufferedAmount`. If it exceeds an 8 MB high-water threshold, transmission pauses until the `onbufferedamountlow` event fires.
 
 ---
 
@@ -124,7 +124,7 @@ sequenceDiagram
 *   **Real-time Protocol:** Spring WebSocket (TextWebSocketHandler)
 *   **Message Broker:** Spring Data Redis Pub/Sub (Upstash Redis)
 *   **Rate Limiting & Abuse Prevention:** Bucket4j
-*   **Memory Management:** Aggressive 10-minute idle WebSocket pruning
+*   **Memory Management:** Five-minute signaling WebSocket expiry
 
 ---
 
@@ -134,8 +134,8 @@ Because PeerLink strictly routes data peer-to-peer and never buffers file bytes 
 
 * **Base RAM:** The Spring Boot backend consumes ~200MB on startup.
 * **Per-Connection Footprint:** Each idle WebSocket session takes merely ~100KB of heap.
-* **Capacity Estimate:** On a standard **500MB RAM** free-tier instance (e.g., Render), the server comfortably sustains ~**3,000 simultaneous connections**.
-* **Automatic Expiry:** To prevent memory leaks from forgotten tabs, the backend sweeps and forcefully expires idle WebSockets after a strict **10-minute limit**. WebRTC file transfers are completely unaffected by this signaling drop.
+* **Capacity Estimate:** On a standard **500MB RAM** free-tier instance (e.g., Render), the server currently enforces a cap of **300 signaling connections per instance**. Actual capacity requires load measurements.
+* **Automatic Expiry:** To prevent memory leaks from forgotten tabs, the backend sweeps and forcefully expires signaling WebSockets after approximately **five minutes from connection**. An established data channel can continue independently; reconnecting later may require a new invite.
 
 ---
 
@@ -191,3 +191,49 @@ PeerLink guarantees that **no file data ever touches our servers**:
 * All files are transferred peer-to-peer directly between client browsers.
 * The transfer tunnel is securely wrapped in **WebRTC DTLS** (the same military-grade encryption used in HTTPS).
 * Even if the WebSocket connection drops or is forcefully expired by the server to save RAM, the underlying WebRTC tunnel remains unaffected, ensuring uninterrupted and secure file delivery.
+
+## Production deployment
+
+Deploy the backend and frontend together: the new signaling protocol uses 32 lowercase
+hexadecimal characters (128 bits of randomness), server-confirmed room creation, and a
+versioned Redis topic. Old five-digit invites and old frontend builds are incompatible.
+
+### Render backend
+
+- Set `REDIS_URL` to the rotated Redis connection URL in the service environment. Docker
+  activates the `prod` Spring profile, which requires this variable.
+- Set `PEERLINK_ALLOWED_ORIGINS=https://p2p-peer-link.vercel.app` (comma-separated exact
+  origins if another trusted frontend is added). Local Spring development allows localhost.
+- Set `PEERLINK_TRUST_FORWARDED_FOR=true` on Render only. This assumes the trusted ingress
+  sets the first forwarded address to the actual client IP; verify this on the deployed
+  service. Leave it false for direct/local connections and untrusted proxies.
+- Configure the service health check as `/ready` (or `/health`, an alias).
+  `/live` only checks the JVM HTTP service; readiness returns 503 if Redis or its
+  signaling subscription is unavailable.
+
+### Vercel frontend
+
+Set the Production environment variables before rebuilding:
+
+```env
+NEXT_PUBLIC_APP_URL=https://p2p-peer-link.vercel.app
+NEXT_PUBLIC_WS_URL=wss://YOUR-ACTUAL-RENDER-HOST/signaling
+```
+
+Replace the host placeholder with the actual Render service hostname. The public
+variables are compiled into the frontend; an environment change requires redeployment.
+Production builds reject insecure or missing signaling URLs. The local split-instance
+testing override (`?port=...`) works only in development.
+
+### Signaling safeguards
+
+- One server-confirmed room and role per WebSocket; new invites use new sockets.
+- Only the two registered peers can exchange valid negotiation messages. Kicking a
+  receiver is owner-checked and routed to the exact connection across backend instances.
+- Redis enforces a shared one-minute join budget of 30 attempts per IP and 12 per room
+  (successful and failed attempts both count). Invalid join codes count toward the IP
+  budget. Existing per-socket and per-instance signaling limits also apply.
+- WebSocket signaling messages are limited to 64 KiB, SDP to 48 Ki characters, and ICE
+  candidate strings to 4,096 characters, with shape and role validation.
+- Invite codes are bearer secrets: anyone who obtains a valid invite may attempt to join.
+  WebRTC encrypts transport but does not independently verify the identities of peers.

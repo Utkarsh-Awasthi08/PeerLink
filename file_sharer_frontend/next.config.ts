@@ -1,18 +1,28 @@
-/** @type {import('next').NextConfig} */
-const nextConfig = {
-  reactStrictMode: true,
-  async rewrites() {
-    return [
-      {
-        source: '/api/upload',
-        destination: 'http://localhost:8080/upload',
-      },
-      {
-        source: '/api/download/:port',
-        destination: 'http://localhost:8080/download/:port',
-      },
-    ];
-  },
-}
+import type { NextConfig } from 'next';
+import { PHASE_PRODUCTION_BUILD } from 'next/constants';
+import { signalingUrl, appUrl } from './src/lib/publicConfig';
 
-module.exports = nextConfig
+export default function config(phase: string): NextConfig {
+  if (phase === PHASE_PRODUCTION_BUILD) {
+    // Public environment variables are embedded at build time. Fail the build
+    // rather than ship a browser bundle that tries to connect to localhost.
+    try {
+      signalingUrl(true);
+      appUrl(true);
+    } catch {
+      throw new Error('Set NEXT_PUBLIC_WS_URL to the production wss://.../signaling endpoint and NEXT_PUBLIC_APP_URL to an HTTPS origin before building.');
+    }
+  }
+  return {
+    reactStrictMode: true,
+    async headers() {
+      return [{
+        source: '/d/:code',
+        headers: [
+          { key: 'Referrer-Policy', value: 'no-referrer' },
+          { key: 'X-Robots-Tag', value: 'noindex, nofollow' },
+        ],
+      }];
+    },
+  };
+}

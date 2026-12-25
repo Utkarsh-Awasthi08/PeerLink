@@ -17,8 +17,8 @@ const SECTIONS = [
     gradient: 'from-blue-500 to-indigo-600',
     title: 'What we can see — almost nothing',
     paragraphs: [
-      'When you use PeerLink, the only information that touches our servers is the minimum required to connect two browsers: a randomly generated 5-digit room code, and the WebRTC connection metadata (SDP offer/answer and ICE candidates). This metadata describes how to establish the encrypted channel — it contains your public IP address and port numbers, but not a single byte of your file content or file names.',
-      'Once the WebRTC connection is established (typically within 2–5 seconds), our signaling server exits completely. It holds no connection state and has no further involvement in the session.',
+      'When you use PeerLink, the only information that touches our servers is the minimum required to connect two browsers: a cryptographically random 32-character room code, and the WebRTC connection metadata (SDP offer/answer and ICE candidates). This metadata describes how to establish the encrypted channel — it contains your public IP address and port numbers, but not a single byte of your file content or file names.',
+      'Once the WebRTC data channel is established, file bytes travel over that channel. The signaling server keeps temporary room and connection state for negotiation and access control until the signaling session expires or closes.',
     ],
   },
   {
@@ -26,8 +26,8 @@ const SECTIONS = [
     gradient: 'from-indigo-500 to-violet-600',
     title: 'What we do not store — everything important',
     paragraphs: [
-      'PeerLink stores no files, ever. We have no database of transfers, no file names, no file metadata, no transfer logs tied to your identity. When the signaling session ends (the room code expires after the connection is formed), even the room code is gone.',
-      'We do not use cookies to track you across sessions. We do not build user profiles. We have no analytics SDK that reports your behaviour back to us. The only server log that exists is a standard web server access log (IP + timestamp + HTTP method) retained for 7 days for abuse prevention, then automatically deleted.',
+      'PeerLink stores no files, ever. We have no database of transfers, no file names, no file metadata, no transfer logs tied to your identity. Room claims are temporary and expire; short-lived, hashed IP and room-code rate-limit counters help prevent abusive join attempts.',
+      'We do not use cookies to track you across sessions. We do not build user profiles. We have no analytics SDK that reports your behaviour back to us. Hosting infrastructure may record standard connection and request logs; the signaling application does not log file names, file content, invite codes or SDP/ICE message contents.',
     ],
   },
   {
@@ -35,15 +35,15 @@ const SECTIONS = [
     gradient: 'from-sky-500 to-blue-600',
     title: 'How encryption protects your files',
     paragraphs: [
-      'WebRTC mandates encryption at the protocol level — it is not optional and cannot be disabled. Every PeerLink transfer is protected by DTLS 1.3 (Datagram Transport Layer Security), the same family of cryptography as HTTPS. DTLS 1.3 provides:',
+      'WebRTC mandates encryption at the protocol level — it is not optional and cannot be disabled. PeerLink transfers use WebRTC DTLS (Datagram Transport Layer Security), the same family of cryptography as HTTPS. DTLS provides:',
     ],
     bullets: [
       "Forward secrecy — a new ephemeral key pair is negotiated for every session. Compromising one session's key reveals nothing about past or future sessions.",
-      'Mutual authentication — both browsers verify each other\'s fingerprints before any data flows, preventing man-in-the-middle interception.',
-      'Integrity protection — every packet is authenticated with HMAC. If a packet is tampered with in transit, it is rejected.',
-      'Confidentiality — payload bytes are AES-GCM encrypted. Anyone intercepting traffic on the wire sees only ciphertext.',
+      'Peer transport authentication — browsers verify the negotiated certificate fingerprints. Because those fingerprints travel through signaling, PeerLink does not independently verify the identity of the person at the other end.',
+      'Integrity protection — the encrypted transport authenticates packets and rejects tampering.',
+      'Confidentiality — payload bytes are encrypted in transit using the negotiated DTLS cipher.',
     ],
-    afterBullets: 'The WebSocket signaling channel (used only for the initial handshake) uses WSS — TLS 1.2 or 1.3 — enforced by the server. Unencrypted WebSocket connections (ws://) are rejected.',
+    afterBullets: 'The production frontend requires secure WebSocket (WSS) signaling. Local development can use ws:// on localhost.',
   },
   {
     icon: FiShield,
@@ -53,12 +53,12 @@ const SECTIONS = [
       "PeerLink's backend is a Spring Boot WebSocket application deployed on Render. Its sole function is the WebRTC signaling handshake:",
     ],
     steps: [
-      { step: '1', text: 'Sender opens a WebSocket and sends an SDP offer tagged with their room code.' },
-      { step: '2', text: 'Receiver connects with the same code and receives the offer.' },
+      { step: '1', text: 'Sender registers a private room code over a WebSocket.' },
+      { step: '2', text: 'Receiver joins using the same code; the server checks room membership before relaying the offer.' },
       { step: '3', text: 'Receiver sends an SDP answer and ICE candidates back through the server.' },
       { step: '4', text: 'Sender receives them. The WebRTC connection is established. The server is done.' },
     ],
-    afterSteps: 'The entire signaling exchange is under 5 KB of data. No file content is ever present in this exchange. The server is stateless — it does not persist any signaling messages to disk.',
+    afterSteps: 'Signaling messages have strict size and format limits. No file content is present in the signaling exchange. Redis keeps temporary room claims and rate-limit counters, while signaling messages are relayed through Pub/Sub.',
   },
   {
     icon: FiTrash2,
@@ -118,7 +118,7 @@ export default function PrivacyPage() {
                 </li>
                 <li className="flex items-start gap-2">
                   <span className="text-emerald-500 font-bold mt-0.5">✓</span>
-                  <span>We do not store files, file names, or any transfer metadata. The only thing our server ever sees is the room code used to pair two browsers.</span>
+                  <span>We do not store files, file names, or any transfer metadata. The server handles temporary room codes, connection metadata and abuse prevention counters.</span>
                 </li>
                 <li className="flex items-start gap-2">
                   <span className="text-emerald-500 font-bold mt-0.5">✓</span>

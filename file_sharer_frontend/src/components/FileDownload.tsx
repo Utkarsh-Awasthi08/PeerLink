@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { FiDownload } from 'react-icons/fi';
+import { isRoomCode, ROOM_CODE_LENGTH } from '@/lib/roomCode';
 
 interface FileDownloadProps {
   onDownload: (code: string) => void;
@@ -16,10 +17,9 @@ export default function FileDownload({ onDownload, isDownloading }: FileDownload
     e.preventDefault();
     setError('');
 
-    const code = inviteCode.trim();
-    const isFiveDigitNumber = /^\d{5}$/.test(code);
-    if (!isFiveDigitNumber) {
-      setError('Please enter a valid 5-digit invite code.');
+    const code = inviteCode.trim().toLowerCase();
+    if (!isRoomCode(code)) {
+      setError('Please enter a valid 32-character invite code.');
       return;
     }
 
@@ -44,13 +44,15 @@ export default function FileDownload({ onDownload, isDownloading }: FileDownload
             type="text"
             id="inviteCode"
             value={inviteCode}
-            onChange={(e) => setInviteCode(e.target.value.replace(/\D/g, '').slice(0, 5))}
-            placeholder="e.g. 48291"
-            className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-400 font-mono text-lg tracking-widest text-center"
+            onChange={(e) => setInviteCode(e.target.value.toLowerCase())}
+            placeholder="Paste your 32-character invite code"
+            className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-400 font-mono text-sm text-center"
             disabled={isDownloading}
             required
-            maxLength={5}
-            pattern="\d{5}"
+            maxLength={ROOM_CODE_LENGTH}
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
           />
           {error && <p className="mt-1 text-sm text-red-600">{error}</p>}
         </div>

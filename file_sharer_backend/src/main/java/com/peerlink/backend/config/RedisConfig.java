@@ -1,18 +1,20 @@
 package com.peerlink.backend.config;
 
+import com.peerlink.backend.handler.SignalingHandler;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.listener.ChannelTopic;
 import org.springframework.data.redis.listener.RedisMessageListenerContainer;
 import org.springframework.data.redis.listener.adapter.MessageListenerAdapter;
-import org.springframework.context.annotation.Lazy;
+import org.springframework.data.redis.serializer.StringRedisSerializer;
 
 @Configuration
 public class RedisConfig {
-
-    public static final String SIGNALING_TOPIC = "peerlink:signaling";
+    // Versioned topic prevents old and new protocol instances from mixing during deployment.
+    public static final String SIGNALING_TOPIC = "peerlink:v2:signaling";
 
     @Bean
     public StringRedisTemplate stringRedisTemplate(RedisConnectionFactory connectionFactory) {
@@ -25,14 +27,15 @@ public class RedisConfig {
     }
 
     @Bean
-    public MessageListenerAdapter listenerAdapter(@Lazy com.peerlink.backend.handler.SignalingHandler signalingHandler) {
-        return new MessageListenerAdapter(signalingHandler, "handleRedisMessage");
+    public MessageListenerAdapter listenerAdapter(@Lazy SignalingHandler signalingHandler) {
+        MessageListenerAdapter adapter = new MessageListenerAdapter(signalingHandler, "handleRedisMessage");
+        adapter.setSerializer(new StringRedisSerializer());
+        return adapter;
     }
 
     @Bean
-    public RedisMessageListenerContainer redisContainer(RedisConnectionFactory connectionFactory,
-                                                        MessageListenerAdapter listenerAdapter,
-                                                        ChannelTopic topic) {
+    public RedisMessageListenerContainer redisContainer(
+            RedisConnectionFactory connectionFactory, MessageListenerAdapter listenerAdapter, ChannelTopic topic) {
         RedisMessageListenerContainer container = new RedisMessageListenerContainer();
         container.setConnectionFactory(connectionFactory);
         container.addMessageListener(listenerAdapter, topic);

@@ -25,6 +25,13 @@ const FATAL_STATUSES = new Set([
   'Disconnected: Rate limit exceeded.',
   'WebSocket error. Please retry.',
   'Disconnected by sender.',
+  'Invalid invite code.',
+  'This room is already in use.',
+  'Signaling configuration error.',
+  'Signaling request rejected.',
+  'Signaling server is at capacity.',
+  'Signaling temporarily unavailable.',
+  'WebRTC negotiation failed. Please retry.',
 ]);
 
 // Statuses that represent an intentional/permanent close by the remote peer —
@@ -34,6 +41,11 @@ const NO_RETRY_STATUSES = new Set([
   'No peer found for this code.',
   'Disconnected by sender.',
   'Disconnected: Rate limit exceeded.',
+  'Invalid invite code.',
+  'This room is already in use.',
+  'Signaling configuration error.',
+  'Signaling request rejected.',
+  'Signaling server is at capacity.',
 ]);
 
 import { useRouter } from 'next/navigation';
@@ -76,7 +88,7 @@ export default function DownloadPage() {
   const autoRetriedRef = useRef(false);
 
   useEffect(() => {
-    const pathCode = window.location.pathname.split('/').pop() || '';
+    const pathCode = (window.location.pathname.split('/').pop() || '').toLowerCase();
     setCode(pathCode);
     connect(pathCode);
 
@@ -209,7 +221,7 @@ export default function DownloadPage() {
         {/* Room + encryption badges */}
         <div className="flex flex-wrap gap-2 justify-center mb-6">
           <div className="text-sm bg-gray-100 text-gray-700 px-3 py-1.5 rounded-full font-mono">
-            Room: <strong>{code}</strong>
+            Room: <strong className="break-all">{code ? `${code.slice(0, 8)}…` : ''}</strong>
           </div>
           <div className="flex items-center gap-1 text-sm bg-green-100 text-green-700 px-3 py-1.5 rounded-full font-semibold">
             <FiLock className="w-3.5 h-3.5" /> E2E Encrypted

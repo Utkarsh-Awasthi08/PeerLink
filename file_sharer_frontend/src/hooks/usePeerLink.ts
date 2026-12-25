@@ -1,5 +1,8 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import toast from 'react-hot-toast';
+import { generateCode, isRoomCode } from '@/lib/roomCode';
+import { signalingUrl } from '@/lib/publicConfig';
+export { generateCode } from '@/lib/roomCode';
 
 type Role = 'sender' | 'receiver';
 
@@ -7,11 +10,6 @@ interface UsePeerLinkProps {
   role: Role;
   code?: string;
 }
-
-// Single source of truth for room-code generation — also used internally to
-// retry when the server reports a collision (see the 'code_taken' handling
-// in connect() below).
-export const generateCode = () => Math.floor(10000 + Math.random() * 90000).toString();
 
 // How long a 'disconnected' RTCPeerConnection state is given to self-heal (e.g.
 // Wi-Fi roaming, a brief mobile-data handoff) before being treated as actually
@@ -249,8 +247,6 @@ export function usePeerLink({ role, code: initialCode }: UsePeerLinkProps) {
     }
   }, []);
 
-  const wsUrl = process.env.NEXT_PUBLIC_WS_URL || 'ws://localhost:8080/signaling';
-
   // ── Pause / Resume ──────────────────────────────────────────────────────────
 
   const pause = useCallback(() => {
@@ -391,8 +387,8 @@ export function usePeerLink({ role, code: initialCode }: UsePeerLinkProps) {
     pcRef.current = pc;
 
     pc.onicecandidate = (event) => {
-      if (event.candidate) {
-        sendSignalingMessage({ type: 'ice-candidate', code: sessionCode, role, payload: event.candidate });
+      if (pcRef.current === pc && event.candidate) {
+        sendSignalingMessage({ type: 'ice-candidate', code: sessionCode, role, payload: event.candidate.toJSON() });
       }
     };
 
@@ -703,6 +699,7 @@ export function usePeerLink({ role, code: initialCode }: UsePeerLinkProps) {
     dc.binaryType = 'arraybuffer';
     
     dc.onopen = () => {
+      if (dcRef.current !== dc) return;
       setStatus('Peer connected! Ready for transfer.');
       setIsPeerConnected(true);
 
@@ -716,6 +713,7 @@ export function usePeerLink({ role, code: initialCode }: UsePeerLinkProps) {
     };
 
     dc.onmessage = async (event) => {
+      if (dcRef.current !== dc) return;
       if (typeof event.data === 'string') {
         const msg = JSON.parse(event.data);
 
@@ -915,12 +913,16 @@ export function usePeerLink({ role, code: initialCode }: UsePeerLinkProps) {
 
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
-    sendSignalingMessage({ type: 'offer', code: sessionCode, role, payload: offer });
+    if (pcRef.current === pc) sendSignalingMessage({ type: 'offer', code: sessionCode, role, payload: offer });
   }, [role, sendSignalingMessage, setupDataChannel, setupPeerConnection]);
 
   const handleOffer = useCallback(async (offer: RTCSessionDescriptionInit, sessionCode: string) => {
     const pc = setupPeerConnection(sessionCode);
     pc.ondatachannel = (event) => {
+      if (pcRef.current !== pc) {
+        event.channel.close();
+        return;
+      }
       dcRef.current = event.channel;
       setupDataChannel(event.channel);
     };
@@ -928,7 +930,7 @@ export function usePeerLink({ role, code: initialCode }: UsePeerLinkProps) {
     await pc.setRemoteDescription(new RTCSessionDescription(offer));
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
-    sendSignalingMessage({ type: 'answer', code: sessionCode, role, payload: answer });
+    if (pcRef.current === pc) sendSignalingMessage({ type: 'answer', code: sessionCode, role, payload: answer });
   }, [role, sendSignalingMessage, setupDataChannel, setupPeerConnection]);
 
   // ── Main connect ────────────────────────────────────────────────────────────
@@ -940,19 +942,72 @@ export function usePeerLink({ role, code: initialCode }: UsePeerLinkProps) {
     // leaving it open and orphaned — the wsRef.current !== ws guards on its
     // handlers already make this safe either way, but there's no reason to
     // keep two live sockets registered against the same room.
-    if (wsRef.current) {
-      try { wsRef.current.close(); } catch { /* already closed */ }
-    }
+    const previousSocket = wsRef.current;
+    wsRef.current = null;
+    try { previousSocket?.close(); } catch { /* already closed */ }
+    const previousPc = pcRef.current;
+    const previousDc = dcRef.current;
+    pcRef.current = null;
+    dcRef.current = null;
+    try { previousDc?.close(); } catch { /* already closed */ }
+    try { previousPc?.close(); } catch { /* already closed */ }
 
-    setCode(sessionCode);
+    // Only display a sender's code after the backend confirms ownership.
+    setCode(role === 'sender' ? null : sessionCode);
+    stopRoomTimer();
+    if (!isRoomCode(sessionCode)) {
+      setStatus('Invalid invite code.');
+      return;
+    }
     setStatus('Connecting to signaling server...');
     setIsPeerConnected(false);
     codeRetriesRef.current = 0;
 
-    const ws = new WebSocket(wsUrl);
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(signalingUrl());
+    } catch {
+      setStatus('Signaling configuration error.');
+      return;
+    }
     wsRef.current = ws;
 
-    let connectionTimeout: ReturnType<typeof setTimeout>;
+    let connectionTimeout: ReturnType<typeof setTimeout> | undefined;
+    let terminalStatus: string | null = null;
+    let pendingCandidates: RTCIceCandidateInit[] = [];
+    let signalingQueue = Promise.resolve();
+
+    const fail = (message: string) => {
+      terminalStatus = message;
+      setStatus(message);
+      if (role === 'sender') {
+        setCode(null);
+        stopRoomTimer();
+      }
+      if (connectionTimeout) clearTimeout(connectionTimeout);
+      ws.close();
+    };
+
+    const addCandidate = async (candidate: RTCIceCandidateInit) => {
+      const pc = pcRef.current;
+      if (!pc?.remoteDescription) {
+        if (pendingCandidates.length >= 100) throw new Error('Too many pending ICE candidates');
+        pendingCandidates.push(candidate);
+        return;
+      }
+      await pc.addIceCandidate(candidate);
+    };
+
+    const flushCandidates = async () => {
+      const pc = pcRef.current;
+      if (!pc?.remoteDescription) return;
+      const candidates = pendingCandidates;
+      pendingCandidates = [];
+      for (const candidate of candidates) {
+        if (wsRef.current !== ws || pcRef.current !== pc) return;
+        await pc.addIceCandidate(candidate);
+      }
+    };
 
     ws.onopen = () => {
       // Ignore events from a superseded socket — e.g. React Strict Mode's
@@ -962,49 +1017,40 @@ export function usePeerLink({ role, code: initialCode }: UsePeerLinkProps) {
       // can still fire and clobber the real, healthy connection's state. Mirrors
       // the same pcRef.current !== pc guard already used for the PeerConnection.
       if (wsRef.current !== ws) return;
-      setStatus('Connected. Waiting for peer...');
+      setStatus('Connected. Registering room...');
       sendSignalingMessage({ type: 'join', code: sessionCode, role });
-
-      if (role === 'sender') {
-        startRoomTimer();
-      }
-
-      if (role === 'receiver') {
-        // If sender doesn't exist, we won't get an offer. Time out after 10 seconds.
-        connectionTimeout = setTimeout(() => {
-          if (ws.readyState === WebSocket.OPEN) {
-            setStatus('No peer found for this code.');
-            ws.close();
-          }
-        }, 10000);
-      }
+      connectionTimeout = setTimeout(() => {
+        if (wsRef.current === ws && ws.readyState === WebSocket.OPEN) {
+          fail(role === 'receiver' ? 'No peer found for this code.' : 'Room registration timed out.');
+        }
+      }, 10000);
     };
 
-    ws.onmessage = async (event) => {
-      if (wsRef.current !== ws) return;
+    const processMessage = async (event: MessageEvent) => {
+      if (wsRef.current !== ws || terminalStatus) return;
       const msg = JSON.parse(event.data);
       if (msg.code !== sessionCode) return;
 
       if (role === 'sender') {
-        if (msg.type === 'code_taken') {
-          // The server already has an active sender on this code (~1-in-90,000
-          // odds, but with enough concurrent users it happens) — generate a
-          // different one and retry over the same still-open WebSocket rather
-          // than silently colliding with that other session.
+        if (msg.type === 'room_created') {
+          if (connectionTimeout) clearTimeout(connectionTimeout);
+          setCode(sessionCode);
+          setStatus('Connected. Waiting for peer...');
+          startRoomTimer();
+        } else if (msg.type === 'code_taken') {
+          // The room is not registered to this socket yet; a fresh code can be tried safely.
           if (codeRetriesRef.current >= 5) {
-            setStatus('Could not find an available room code. Please try again.');
-            ws.close();
+            fail('Could not find an available room code. Please try again.');
             return;
           }
           codeRetriesRef.current += 1;
           sessionCode = generateCode();
-          setCode(sessionCode);
           sendSignalingMessage({ type: 'join', code: sessionCode, role });
         } else if (msg.type === 'join' && msg.role === 'receiver') {
           // ── Layer 2 guard: never disrupt an already-connected peer ──────────────
           // isPeerConnected is React state (can lag one render); dcRef.current
           // is a synchronous DOM property — checking both is belt-and-suspenders.
-          if (isPeerConnected || dcRef.current?.readyState === 'open') {
+          if (dcRef.current?.readyState === 'open') {
             console.warn('[PeerLink] Ignoring duplicate join — already connected to a peer.');
             return;
           }
@@ -1013,8 +1059,9 @@ export function usePeerLink({ role, code: initialCode }: UsePeerLinkProps) {
           await initiateWebRTC(sessionCode);
         } else if (msg.type === 'answer') {
           await pcRef.current?.setRemoteDescription(new RTCSessionDescription(msg.payload));
+          await flushCandidates();
         } else if (msg.type === 'ice-candidate' && msg.payload) {
-          await pcRef.current?.addIceCandidate(new RTCIceCandidate(msg.payload));
+          await addCandidate(msg.payload);
         }
       } else {
         // ── Layer 3: handle server rejection/control messages ────────────────────
@@ -1022,15 +1069,16 @@ export function usePeerLink({ role, code: initialCode }: UsePeerLinkProps) {
           // Server confirmed no sender exists for this code — give instant feedback
           // instead of the previous 10-second silent wait.
           if (connectionTimeout) clearTimeout(connectionTimeout);
-          setStatus('No sender found for this code. Check the code and try again.');
-          ws.close();
+          fail('No peer found for this code.');
         } else if (msg.type === 'room_full') {
           // A receiver is already connected to this sender. PeerLink is strictly
           // 1-to-1 — only one receiver per room is ever allowed.
           if (connectionTimeout) clearTimeout(connectionTimeout);
-          setStatus('This room is already in use. Only 1-to-1 direct transfers are supported.');
-          ws.close();
+          fail('This room is already in use.');
+        } else if (msg.type === 'room_joined') {
+          setStatus('Room joined. Waiting for offer...');
         } else if (msg.type === 'kicked') {
+          terminalStatus = 'Disconnected by sender.';
           // ── Sender evicted us from the room ──────────────────────────────────
           // Close WebRTC cleanly, discard any in-progress download, and reset
           // to the code-entry screen. The sender may be re-using the same code
@@ -1073,17 +1121,24 @@ export function usePeerLink({ role, code: initialCode }: UsePeerLinkProps) {
           setIsPeerConnected(false);
           setManifest([]);
           manifestRef.current = [];
-          setStatus('Disconnected by sender.');
-          ws.close();
+          fail('Disconnected by sender.');
           toast('Disconnected by the sender.', { icon: '🔌' });
         } else if (msg.type === 'offer') {
           if (connectionTimeout) clearTimeout(connectionTimeout);
           setStatus('Offer received. Connecting...');
           await handleOffer(msg.payload, sessionCode);
+          await flushCandidates();
         } else if (msg.type === 'ice-candidate' && msg.payload) {
-          await pcRef.current?.addIceCandidate(new RTCIceCandidate(msg.payload));
+          await addCandidate(msg.payload);
         }
       }
+    };
+
+    ws.onmessage = (event) => {
+      // Process negotiation sequentially and buffer ICE until SDP is installed.
+      signalingQueue = signalingQueue.then(() => processMessage(event)).catch(() => {
+        if (wsRef.current === ws && !terminalStatus) fail('WebRTC negotiation failed. Please retry.');
+      });
     };
 
     ws.onerror = () => {
@@ -1094,21 +1149,26 @@ export function usePeerLink({ role, code: initialCode }: UsePeerLinkProps) {
       setStatus(prev => prev.includes('No peer found') ? prev : 'WebSocket error. Please retry.');
     };
     ws.onclose = (e) => {
-      if (wsRef.current !== ws) return;
-      setStatus(prev => {
-        if (prev === 'No peer found for this code.') return prev;
-        // The signaling socket only brokers the offer/answer/ICE exchange — once
-        // the actual WebRTC data channel is open, losing it is expected (the
-        // backend also proactively closes signaling sessions, e.g. its rate
-        // limiter tripping on a burst of trickled ICE candidates), not a sign the
-        // transfer died. Without this check, a signaling-only closure would read
-        // as "Disconnected" and kick the user back to the homepage mid-transfer.
-        if (dcRef.current?.readyState === 'open') return prev;
-        if (e.code === 1008) return 'Disconnected: Rate limit exceeded.';
-        return 'Disconnected.';
-      });
+      if (connectionTimeout) clearTimeout(connectionTimeout);
+      if (wsRef.current !== ws || terminalStatus) return;
+      // An already-open direct data channel survives signaling socket expiry.
+      if (dcRef.current?.readyState === 'open') return;
+      if (role === 'sender') {
+        setCode(null);
+        stopRoomTimer();
+      }
+      if (e.code === 1008) {
+        setStatus(e.reason.includes('rate limit')
+          ? 'Disconnected: Rate limit exceeded.'
+          : e.reason.includes('capacity') ? 'Signaling server is at capacity.' : 'Signaling request rejected.');
+      } else if (e.code === 1013) {
+        setStatus('Signaling temporarily unavailable.');
+      } else {
+        setStatus('Disconnected.');
+      }
     };
-  }, [role, wsUrl, sendSignalingMessage, initiateWebRTC, handleOffer, startRoomTimer]);
+  }, [role, sendSignalingMessage, initiateWebRTC, handleOffer, startRoomTimer, stopRoomTimer,
+    stopSpeedTicker, releaseWakeLock, terminateOpfsWorker, removeOpfsFile]);
 
   // ── Pull/On-Demand API ─────────────────────────────────────────────────────
 
@@ -1383,10 +1443,7 @@ export function usePeerLink({ role, code: initialCode }: UsePeerLinkProps) {
   }, [requestWakeLock, terminateOpfsWorker, stopSpeedTicker, releaseWakeLock]);
 
   // ── Disconnect Peer (Sender-initiated kick) ────────────────────────────────
-  // Evicts the current receiver while keeping all staged files ready for the
-  // next receiver. The signaling WebSocket stays open — the sender's room
-  // remains registered in the backend, so a new receiver can join immediately
-  // without any reconnect on the sender side.
+  // Evicts the receiver while keeping staged files. A new room code requires a new socket.
   //
   // refreshCode = false → keep same room code (receiver could rejoin if they know it)
   // refreshCode = true  → rotate to a fresh code  (receiver cannot rejoin)
@@ -1440,23 +1497,14 @@ export function usePeerLink({ role, code: initialCode }: UsePeerLinkProps) {
     stagedFilesRef.current.forEach((_, i) => { resetProgresses[i] = 0; });
     setFileProgresses(resetProgresses);
 
-    // 6. Optionally rotate the room code.
-    if (refreshCode) {
-      const newCode = generateCode();
-      setCode(newCode);
-      // Re-use the still-open signaling WS to claim the new code.
-      // The backend's sender join handler now handles code-rotation (releasing
-      // the old Redis claim before claiming the new one).
-      sendSignalingMessage({ type: 'join', code: newCode, role: 'sender' });
-      setStatus('New code ready. Waiting for peer...');
-      startRoomTimer();
+    // 6. A new invite requires a new authenticated signaling socket.
+    // If the previous socket already expired, re-register before displaying a code.
+    if (refreshCode || !code || wsRef.current?.readyState !== WebSocket.OPEN) {
+      void connect(refreshCode || !code ? generateCode() : code);
     } else {
-      // Same code — the room is already open on the backend; no re-join needed.
-      // Start the room timer again so the sender sees the expiry countdown.
       setStatus('Receiver disconnected. Waiting for next peer...');
-      startRoomTimer();
     }
-  }, [code, stopSpeedTicker, releaseWakeLock, sendSignalingMessage, startRoomTimer]);
+  }, [code, stopSpeedTicker, releaseWakeLock, sendSignalingMessage, connect]);
 
   // ── Cleanup ──────────────────────────────────────────────────────────────────
 
@@ -1482,9 +1530,16 @@ export function usePeerLink({ role, code: initialCode }: UsePeerLinkProps) {
       resumeResolverRef.current();
       resumeResolverRef.current = null;
     }
-    wsRef.current?.close();
-    dcRef.current?.close();
-    pcRef.current?.close();
+    const ws = wsRef.current;
+    const dc = dcRef.current;
+    const pc = pcRef.current;
+    wsRef.current = null;
+    dcRef.current = null;
+    pcRef.current = null;
+    ws?.close();
+    dc?.close();
+    pc?.close();
+    setCode(null);
     setCompletedFiles(new Set());
     setIsPeerConnected(false);
   }, [stopSpeedTicker, stopRoomTimer]);

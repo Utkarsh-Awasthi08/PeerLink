@@ -2,9 +2,12 @@
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
   xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
   <modelVersion>4.0.0</modelVersion>
+  <!-- Inherits all default Spring Boot dependency versions and plugin configs from the parent BOM.
+       Pinning to 3.3.4 ensures reproducible builds — nobody gets a surprise upgrade mid-deployment. -->
   <parent>
     <groupId>org.springframework.boot</groupId>
     <artifactId>spring-boot-starter-parent</artifactId>
+    <!-- Spring Boot 3.3.4 — sets the Java baseline, Tomcat version, and all managed dependency versions. -->
     <version>3.3.4</version>
     <relativePath/> <!-- lookup parent from repository -->
   </parent>
@@ -17,23 +20,41 @@
     <java.version>17</java.version>
   </properties>
   <dependencies>
+    <!-- Brings in embedded Tomcat, Spring MVC, and Jackson for JSON serialisation.
+         Needed for the HTTP health endpoint exposed by HealthController. -->
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-web</artifactId>
     </dependency>
+
+    <!-- Adds Spring WebSocket support and the underlying WebSocket API from Tomcat.
+         This is what lets SignalingHandler receive and send WebSocket frames from browsers.
+         Without this, there is no persistent connection — only standard HTTP request-response. -->
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-websocket</artifactId>
     </dependency>
+
+    <!-- Spring Data Redis with Lettuce as the connection driver.
+         Lettuce is non-blocking and multiplexes commands over a single TCP connection,
+         which is important for the persistent Pub/Sub subscription that the relay depends on.
+         This dependency powers both StringRedisTemplate (publish) and
+         RedisMessageListenerContainer (subscribe) in RedisConfig. -->
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-data-redis</artifactId>
     </dependency>
+
+    <!-- Bucket4j is a token-bucket rate limiting library.
+         Used in SignalingHandler to cap message rates per session and globally across all sessions,
+         protecting the signaling server from abuse without relying on an external rate-limit service. -->
     <dependency>
       <groupId>com.bucket4j</groupId>
       <artifactId>bucket4j-core</artifactId>
       <version>8.10.1</version>
     </dependency>
+
+    <!-- Standard Spring Boot test utilities; scoped to test only so it is never bundled in production. -->
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-test</artifactId>
