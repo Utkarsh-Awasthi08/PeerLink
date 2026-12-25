@@ -1,46 +1,52 @@
-// Safari's OPFS implementation never added FileSystemFileHandle.createWritable().
-// It only exposes createSyncAccessHandle(), which per spec is restricted to
-// dedicated workers (synchronous file I/O is not allowed on the main thread) —
-// and empirically, Safari also can't structured-clone a FileSystemFileHandle
-// across postMessage ("The object can not be cloned"), so the main thread can't
-// just hand this worker a handle it already opened. Instead we're given the
-// file name and open OPFS ourselves, entirely inside this worker.
-//
-// Shipped as a static file (rather than bundled via `new Worker(new URL(...))`)
-// so it doesn't depend on the app's bundler's worker-loader support.
-
-let accessHandle = null;
-let offset = 0;
-
-self.onmessage = async (event) => {
-  const msg = event.data;
-
-  try {
-    if (msg.type === 'init') {
-      const root = await navigator.storage.getDirectory();
-      const fileHandle = await root.getFileHandle(msg.fileName, { create: true });
-      accessHandle = await fileHandle.createSyncAccessHandle();
-      accessHandle.truncate(0);
-      offset = 0;
-      self.postMessage({ type: 'ready' });
-    } else if (msg.type === 'write') {
-      if (!accessHandle) throw new Error('Received a chunk before the OPFS access handle was ready');
-      offset += accessHandle.write(msg.chunk, { at: offset });
-    } else if (msg.type === 'close') {
-      if (accessHandle) {
-        accessHandle.flush();
-        accessHandle.close();
-        accessHandle = null;
-      }
-      self.postMessage({ type: 'closed' });
-    } else if (msg.type === 'abort') {
-      if (accessHandle) {
-        try { accessHandle.close(); } catch (e) { /* ignore */ }
-        accessHandle = null;
-      }
-      self.postMessage({ type: 'aborted' });
-    }
-  } catch (err) {
-    self.postMessage({ type: 'error', message: err && err.message ? err.message : String(err) });
+// A serialized RPC queue and flush-before-ACK keep the worker queue bounded.
+let handle=null, offset=0;
+let queue=Promise.resolve();
+async function storedHash(length) {
+  let hash=new Uint8Array(32);
+  for(let at=0;at<length;at+=65536){
+    const data=new Uint8Array(Math.min(65536,length-at));
+    let read=0;
+    while(read<data.length){const n=handle.read(data.subarray(read),{at:at+read});if(!n)throw Error('Short read');read+=n;}
+    const input=new Uint8Array(32+data.length);input.set(hash);input.set(data,32);
+    hash=new Uint8Array(await crypto.subtle.digest('SHA-256',input));
   }
+  return Array.from(hash,b=>b.toString(16).padStart(2,'0')).join('');
+}
+self.onmessage=event=>{
+  queue=queue.then(async()=>{
+    const m=event.data;
+    try {
+      let result;
+      if(!/^[a-f0-9]{32}$/.test(m.id))throw Error('Invalid storage identifier');
+      if(m.type==='init') {
+        const root=await navigator.storage.getDirectory();
+        const dir=await root.getDirectoryHandle('peerlink-transfers',{create:true});
+        const file=await dir.getFileHandle(m.id,{create:true});
+        handle=await file.createSyncAccessHandle();
+        offset=m.offset||0;
+        if(handle.getSize()<offset) throw new Error('Partial file is shorter than checkpoint');
+        handle.truncate(offset);
+        if(await storedHash(offset)!==m.hash) throw new Error('Saved partial data failed verification');
+      } else if(m.type==='write') {
+        let written=0;
+        const data=new Uint8Array(m.chunk);
+        while(written<data.length) {
+          const n=handle.write(data.subarray(written),{at:offset+written});
+          if(!n) throw new Error('Short disk write');
+          written+=n;
+        }
+        offset+=written; handle.flush();
+      } else if(m.type==='verify') {
+        handle.flush();
+        if(handle.getSize()!==offset || await storedHash(offset)!==m.hash)throw Error('Saved file integrity check failed');
+      } else if(m.type==='close') { handle?.flush(); handle?.close(); handle=null; }
+      else if(m.type==='delete') {
+        handle?.close(); handle=null;
+        const root=await navigator.storage.getDirectory();
+        const dir=await root.getDirectoryHandle('peerlink-transfers');
+        await dir.removeEntry(m.id);
+      }
+      self.postMessage({rpc:m.rpc,result});
+    } catch(error) { self.postMessage({rpc:m.rpc,error:String(error.message||error)}); }
+  });
 };

@@ -19,7 +19,7 @@ export default function FileDownload({ onDownload, isDownloading }: FileDownload
 
     const code = inviteCode.trim().toLowerCase();
     if (!isRoomCode(code)) {
-      setError('Please enter a valid 32-character invite code.');
+      setError('Please enter a valid 10-character invite code.');
       return;
     }
 
@@ -45,7 +45,7 @@ export default function FileDownload({ onDownload, isDownloading }: FileDownload
             id="inviteCode"
             value={inviteCode}
             onChange={(e) => setInviteCode(e.target.value.toLowerCase())}
-            placeholder="Paste your 32-character invite code"
+            placeholder="Paste your 10-character invite code"
             className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-400 font-mono text-sm text-center"
             disabled={isDownloading}
             required

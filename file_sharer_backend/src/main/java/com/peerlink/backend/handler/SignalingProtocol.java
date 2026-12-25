@@ -15,8 +15,8 @@ public final class SignalingProtocol {
     public static final int MAX_MESSAGE_BYTES = 64 * 1024;
     private static final int MAX_SDP_LENGTH = 48 * 1024;
     private static final int MAX_CANDIDATE_LENGTH = 4096;
-    private static final Pattern ROOM_CODE = Pattern.compile("[a-f0-9]{32}");
-    private static final Set<String> TYPES = Set.of("join", "offer", "answer", "ice-candidate", "kick_receiver");
+    private static final Pattern ROOM_CODE = Pattern.compile("[0123456789abcdefghjkmnpqrstvwxyz]{10}");
+    private static final Set<String> TYPES = Set.of("join", "offer", "answer", "ice-candidate", "kick_receiver", "heartbeat");
     private static final Set<String> MESSAGE_FIELDS = Set.of("type", "code", "role", "payload");
     private static final Set<String> SDP_FIELDS = Set.of("type", "sdp");
     private static final Set<String> ICE_FIELDS = Set.of("candidate", "sdpMid", "sdpMLineIndex", "usernameFragment");
@@ -43,7 +43,7 @@ public final class SignalingProtocol {
 
         JsonNode payload = root.get("payload");
         switch (type) {
-            case "join" -> require(payload == null || payload.isNull());
+            case "join", "heartbeat" -> require(payload == null || payload.isNull());
             case "kick_receiver" -> require("sender".equals(role) && (payload == null || payload.isNull()));
             case "offer", "answer" -> {
                 require("offer".equals(type) ? "sender".equals(role) : "receiver".equals(role));

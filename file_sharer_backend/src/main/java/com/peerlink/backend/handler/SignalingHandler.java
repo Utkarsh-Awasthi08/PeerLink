@@ -40,7 +40,7 @@ public class SignalingHandler extends TextWebSocketHandler {
     private static final Logger log = LoggerFactory.getLogger(SignalingHandler.class);
     private static final int MAX_TOTAL_CONNECTIONS = 300;
     private static final int MAX_CONNECTIONS_PER_IP = 20;
-    private static final long MAX_SESSION_MILLIS = Duration.ofMinutes(5).toMillis();
+    private static final long MAX_SESSION_MILLIS = Duration.ofMinutes(3).toMillis();
 
     private record Binding(String code, String role) {}
     // Redis messages carry an exact server-issued connection ID, never a client-selected recipient.
@@ -50,7 +50,7 @@ public class SignalingHandler extends TextWebSocketHandler {
         final String owner = UUID.randomUUID().toString();
         final WebSocketSession socket;
         final String ip;
-        final long created = System.currentTimeMillis();
+        volatile long lastSeen = System.currentTimeMillis();
         final Bucket bucket = bucket(100);
         volatile Binding binding;
 
@@ -78,8 +78,8 @@ public class SignalingHandler extends TextWebSocketHandler {
         scheduler.scheduleAtFixedRate(() -> {
             long now = System.currentTimeMillis();
             sessions.values().forEach(connection -> {
-                if (now - connection.created >= MAX_SESSION_MILLIS) {
-                    close(connection.socket, new CloseStatus(1000, "Signaling session expired."));
+                if (now - connection.lastSeen >= MAX_SESSION_MILLIS) {
+                    close(connection.socket, new CloseStatus(1000, "Signaling heartbeat expired."));
                 }
             });
         }, 15, 15, TimeUnit.SECONDS);
@@ -173,6 +173,14 @@ public class SignalingHandler extends TextWebSocketHandler {
                     return;
                 }
 
+                connection.lastSeen = System.currentTimeMillis();
+                if ("heartbeat".equals(incoming.type())) {
+                    if (!rooms.refresh(binding.code(), binding.role(), connection.owner)) {
+                        close(connection.socket, new CloseStatus(1008, "Room membership expired."));
+                    }
+                    return;
+                }
+
                 boolean kick = "kick_receiver".equals(incoming.type());
                 String target = rooms.target(binding.code(), binding.role(), connection.owner, kick);
                 if ("not_owner".equals(target)) {
@@ -237,7 +245,11 @@ public class SignalingHandler extends TextWebSocketHandler {
     }
 
     private void publish(String target, SignalingMessage message) throws IOException {
-        redis.convertAndSend(RedisConfig.SIGNALING_TOPIC, JSON.writeValueAsString(new Relay(target, message)));
+        Long listeners = redis.convertAndSend(RedisConfig.SIGNALING_TOPIC,
+                JSON.writeValueAsString(new Relay(target, message)));
+        if (listeners == null || listeners == 0) {
+            throw new org.springframework.data.redis.RedisConnectionFailureException("No signaling subscribers");
+        }
     }
 
     public void handleRedisMessage(String raw) {

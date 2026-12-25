@@ -85,11 +85,10 @@ export function PeerLinkProvider({ children }: { children: ReactNode }) {
       document.body.appendChild(link);
       link.click();
       link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      setTimeout(() => {URL.revokeObjectURL(url);cleanup?.();}, 30000);
     }
 
     toast.success(`Downloaded "${filename}" ✅`);
-    cleanup?.();
   }, [receiver.receivedFile]);
 
   // ── Cleanup on browser tab close / refresh ───────────────────────────────

@@ -50,6 +50,16 @@ public class RoomRegistry {
             return n
             """, Long.class);
 
+    private static final DefaultRedisScript<Long> REFRESH = new DefaultRedisScript<>("""
+            if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+            redis.call('EXPIRE', KEYS[1], ARGV[2])
+            return 1
+            """, Long.class);
+
+    public boolean refresh(String code, String role, String owner) {
+        return Long.valueOf(1).equals(redis.execute(REFRESH, List.of(key(code, role)), owner, LEASE_SECONDS));
+    }
+
     private final StringRedisTemplate redis;
 
     public RoomRegistry(StringRedisTemplate redis) {

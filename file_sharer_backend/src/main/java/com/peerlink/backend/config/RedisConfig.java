@@ -36,7 +36,9 @@ public class RedisConfig {
     @Bean
     public RedisMessageListenerContainer redisContainer(
             RedisConnectionFactory connectionFactory, MessageListenerAdapter listenerAdapter, ChannelTopic topic) {
-        RedisMessageListenerContainer container = new RedisMessageListenerContainer();
+        RedisMessageListenerContainer container = new RedisMessageListenerContainer() {
+            @Override public boolean isAutoStartup() { return false; }
+        };
         container.setConnectionFactory(connectionFactory);
         container.addMessageListener(listenerAdapter, topic);
         return container;

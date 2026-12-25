@@ -17,7 +17,7 @@ const SECTIONS = [
     gradient: 'from-blue-500 to-indigo-600',
     title: 'What we can see — almost nothing',
     paragraphs: [
-      'When you use PeerLink, the only information that touches our servers is the minimum required to connect two browsers: a cryptographically random 32-character room code, and the WebRTC connection metadata (SDP offer/answer and ICE candidates). This metadata describes how to establish the encrypted channel — it contains your public IP address and port numbers, but not a single byte of your file content or file names.',
+      'When you use PeerLink, the only information that touches our servers is the minimum required to connect two browsers: a cryptographically random 10-character room code, and the WebRTC connection metadata (SDP offer/answer and ICE candidates). This metadata describes how to establish the encrypted channel — it contains your public IP address and port numbers, but not a single byte of your file content or file names.',
       'Once the WebRTC data channel is established, file bytes travel over that channel. The signaling server keeps temporary room and connection state for negotiation and access control until the signaling session expires or closes.',
     ],
   },

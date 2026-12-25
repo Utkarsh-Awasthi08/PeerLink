@@ -62,7 +62,7 @@ ENV PORT=8080 \
 # Docker marks the container unhealthy and Render restarts it.
 # That readiness endpoint also pings Redis (see HealthController), so this healthcheck
 # doubles as a Redis keepalive — preventing Upstash from dropping idle TCP connections.
-HEALTHCHECK --interval=30s --timeout=3s --start-period=20s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=15s --start-period=20s --retries=3 \
   CMD curl -f http://localhost:${PORT}/ready || exit 1
 
 # Read the PORT environment variable at runtime so Render can inject its own port value.

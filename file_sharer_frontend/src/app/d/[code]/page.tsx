@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useState } from 'react';
 import { usePeerLink } from '@/hooks/usePeerLink';
 import TransferStats from '@/components/TransferStats';
 import toast from 'react-hot-toast';
@@ -13,45 +13,7 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-// Exact statuses that mean the connection to the peer is actually gone. Deliberately
-// an allowlist rather than a substring match on "disconnect"/"error"/"fail" — a
-// per-file problem like "Download failed." (a local OPFS write error, e.g. hitting
-// a storage quota limit) also contains "fail" but doesn't mean the WebRTC connection
-// is broken, and used to evict the whole session over it.
-const FATAL_STATUSES = new Set([
-  'No peer found for this code.',
-  'Peer disconnected. Connection lost.',
-  'Disconnected.',
-  'Disconnected: Rate limit exceeded.',
-  'WebSocket error. Please retry.',
-  'Disconnected by sender.',
-  'Invalid invite code.',
-  'This room is already in use.',
-  'Signaling configuration error.',
-  'Signaling request rejected.',
-  'Signaling server is at capacity.',
-  'Signaling temporarily unavailable.',
-  'WebRTC negotiation failed. Please retry.',
-]);
-
-// Statuses that represent an intentional/permanent close by the remote peer —
-// auto-retrying these would immediately reconnect to the same room the sender
-// just left, which is never what the receiver wants.
-const NO_RETRY_STATUSES = new Set([
-  'No peer found for this code.',
-  'Disconnected by sender.',
-  'Disconnected: Rate limit exceeded.',
-  'Invalid invite code.',
-  'This room is already in use.',
-  'Signaling configuration error.',
-  'Signaling request rejected.',
-  'Signaling server is at capacity.',
-]);
-
-import { useRouter } from 'next/navigation';
-
 export default function DownloadPage() {
-  const router = useRouter();
   const [code, setCode] = useState<string>('');
 
   // Track all files that have been fully downloaded by index
@@ -83,10 +45,6 @@ export default function DownloadPage() {
     clearDownloadDirectory,
   } = usePeerLink({ role: 'receiver' });
 
-  // Tracks whether we've already tried one automatic reconnect for the
-  // current disconnect episode — see the redirect effect below.
-  const autoRetriedRef = useRef(false);
-
   useEffect(() => {
     const pathCode = (window.location.pathname.split('/').pop() || '').toLowerCase();
     setCode(pathCode);
@@ -96,37 +54,6 @@ export default function DownloadPage() {
       disconnect();
     };
   }, [connect, disconnect]);
-
-  // Once genuinely connected, allow a future disconnect its own fresh retry.
-  useEffect(() => {
-    if (isPeerConnected) autoRetriedRef.current = false;
-  }, [isPeerConnected]);
-
-  // On a fatal status, try one automatic reconnect to the same room code
-  // before giving up — the sender's signaling session survives independently
-  // of a dead WebRTC connection (see usePeerLink's connect()/setupPeerConnection:
-  // nothing on the backend or the sender's side tears down the room just
-  // because the receiver's peer connection died), so a fresh connect() here is
-  // exactly what manually reloading this page already does successfully.
-  // Skip the retry for 'No peer found for this code.' — that specifically
-  // means the SENDER's room is gone too, so retrying can't help.
-  useEffect(() => {
-    if (!FATAL_STATUSES.has(status)) return;
-
-    // Only auto-retry transient network failures — never retry after an
-    // intentional sender exit or a permanent error (rate limit, no sender found).
-    // Retrying 'Disconnected by sender.' would reconnect the receiver to the
-    // exact same room the sender just vacated.
-    if (!NO_RETRY_STATUSES.has(status) && !autoRetriedRef.current) {
-      autoRetriedRef.current = true;
-      toast('Connection lost — reconnecting...', { icon: '🔄' });
-      connect(code);
-      return;
-    }
-
-    toast.error(status);
-    router.push('/?error=' + encodeURIComponent(status) + '&tab=download');
-  }, [status, router, code, connect]);
 
   // Handle newly downloaded file
   useEffect(() => {
@@ -157,12 +84,12 @@ export default function DownloadPage() {
 
   // Process the download queue sequentially
   useEffect(() => {
-    if (downloadingIndex === null && downloadQueue.length > 0) {
+    if (isPeerConnected && downloadingIndex === null && downloadQueue.length > 0) {
       const nextIndex = downloadQueue[0];
       setDownloadQueue((prev) => prev.slice(1));
       requestFile(nextIndex);
     }
-  }, [downloadQueue, downloadingIndex, requestFile]);
+  }, [downloadQueue, downloadingIndex, requestFile, isPeerConnected]);
 
   // Once downloadingIndex settles (to this file or anything else), the brief
   // pending window a "Get" click covers is over — clear it so the button
@@ -221,7 +148,7 @@ export default function DownloadPage() {
         {/* Room + encryption badges */}
         <div className="flex flex-wrap gap-2 justify-center mb-6">
           <div className="text-sm bg-gray-100 text-gray-700 px-3 py-1.5 rounded-full font-mono">
-            Room: <strong className="break-all">{code ? `${code.slice(0, 8)}…` : ''}</strong>
+            Room: <strong className="break-all">{code}</strong>
           </div>
           <div className="flex items-center gap-1 text-sm bg-green-100 text-green-700 px-3 py-1.5 rounded-full font-semibold">
             <FiLock className="w-3.5 h-3.5" /> E2E Encrypted
