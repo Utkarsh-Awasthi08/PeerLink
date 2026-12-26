@@ -2,6 +2,8 @@ package com.peerlink.backend;
 
 import com.peerlink.backend.controller.HealthController;
 import com.peerlink.backend.handler.SignalingProtocol;
+import com.peerlink.backend.ops.ReadinessState;
+import com.peerlink.backend.ops.OpsMetrics;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -16,7 +18,9 @@ class ReadinessTest {
         var redis=mock(StringRedisTemplate.class);
         var subscriber=mock(RedisMessageListenerContainer.class);
         when(redis.execute(any(RedisCallback.class))).thenThrow(new IllegalStateException("secret endpoint"));
-        var controller=new HealthController(redis,subscriber);
+        var state=new ReadinessState(redis,subscriber,new OpsMetrics());
+        state.probe();
+        var controller=new HealthController(state);
         assertEquals(200,controller.liveness().getStatusCode().value());
         var result=controller.readiness();
         assertEquals(503,result.getStatusCode().value());
@@ -26,7 +30,9 @@ class ReadinessTest {
         var redis=mock(StringRedisTemplate.class);
         var subscriber=mock(RedisMessageListenerContainer.class);
         when(redis.execute(any(RedisCallback.class))).thenReturn("PONG");
-        var controller=new HealthController(redis,subscriber);
+        var state=new ReadinessState(redis,subscriber,new OpsMetrics());
+        state.probe();
+        var controller=new HealthController(state);
         assertEquals(503,controller.readiness().getStatusCode().value());
         when(subscriber.isListening()).thenReturn(true);
         assertEquals(200,controller.readiness().getStatusCode().value());

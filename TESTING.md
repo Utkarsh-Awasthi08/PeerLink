@@ -76,7 +76,7 @@ extremely slow devices/huge verification passes can hit these limits and require
 
 ## Results in this workspace
 
-18 frontend protocol/worker/invite-code tests passed with Node's test runner. TypeScript checking
+29 frontend protocol/worker/invite-code/storage/reconnect tests passed with Node's test runner. TypeScript checking
 passed. The backend compiled and packaged successfully. Its six new test methods passed
 through a temporary reflection harness using the existing JUnit assertions and Mockito
 dependencies. Standard Maven Surefire execution was blocked: its missing JUnit provider
@@ -89,3 +89,111 @@ or physical multi-device tests were executed in this session.
 Invite-code tests additionally verify the ten-character generator and that internal
 transfer IDs remain 32 hexadecimal characters. Current Redis defaults are 30 seconds
 for TCP connection setup and 10 seconds for commands/initialization.
+
+## Safari storage regression
+
+The screenshot's generic UnknownError does not by itself prove physical RAM exhaustion.
+The compatibility path now labels storage-open failures, preserves the original DOM
+exception name for diagnosis, closes/terminates failed workers, and offers an explicit
+memory option for files no larger than 64 MiB. The default RAM cap remains 32 MiB.
+
+Four regression tests simulate Safari's UnknownError, verify failed-worker cleanup,
+exercise a 41.6 MiB explicit memory download, enforce both memory limits and declared
+size, and verify cancellation clears buffers. Actual Safari Private Browsing and native
+save/download behavior still require browser acceptance testing after deployment.
+
+## Intentional-close and download-start regression tests
+
+The hook tests execute the actual transpiled usePeerLink hook with simulated React hooks,
+WebSockets, peer connections, data channels and timers. They verify:
+
+- Get on an open channel survives a signaling error and a stale negotiation timeout.
+- A kick cancels an already-scheduled reconnect; firing the stale timer does nothing.
+- A direct session-end signal is acknowledged and stops retries before channel closure.
+- Per-file cancel stops queued/automatic work; an explicit Get reuses the live connection.
+- Sender Disconnect Peer waits for the acknowledgement before closing the data channel.
+- Sender Cancel & Start Over sends intent before closing the signaling room.
+
+An additional protocol test verifies that departure signals bypass queued disk writes.
+All 29 frontend tests and TypeScript checking passed locally. Real Safari/Chrome
+multi-device verification after frontend deployment remains outstanding.
+
+## P1 public operations and abuse controls
+
+Branch: fix/operations-abuse-controls.
+
+Backend unit tests (OperationsTest) cover:
+
+- An untrusted direct client cannot spoof the forwarded IP; trusted chains
+  ignore injected left-hand prefixes, reject malformed/duplicate headers,
+  require explicit non-/0 CIDRs and handle IPv6.
+- Distributed admission denial removes the local socket; Redis outage fails
+  closed and attempts owner-safe cleanup even if the admission response was lost.
+- A shared rate-limit rejection stops processing before joining or relaying.
+- Shutdown releases room and connection claims exactly once without relying
+  on close callbacks, rejects new connections, and tolerates failed cleanup.
+- Ambiguous room claims are cleaned up by exact owner ID.
+- Negotiation feedback is session-bound, rejects arbitrary payloads and is
+  never relayed to peers.
+- Public readiness requests do not generate Redis commands, and draining
+  is not ready. Metrics are opt-in, bearer-protected and contain no secrets.
+
+The RedisAbuseIntegrationTest executes the actual production Lua scripts with
+two independent Redis connections against a disposable local Redis. It checks
+concurrent global/IP admission, shared message limits, stale-owner removal,
+lease expiry, replacement admission and rate-counter expiry. Run it with
+`PEERLINK_REDIS_INTEGRATION=true mvn test` inside file_sharer_backend while
+a disposable Redis is listening on 127.0.0.1:6379. It uses unique test keys,
+not the production namespace, and deletes only those test keys.
+
+Frontend regression tests cover bounded negotiation failure reports (once per
+attempt, no payload), no report before membership, and timeout if the negotiated
+data channel never opens; the existing open-channel and deliberate-close
+regressions are retained.
+
+CI: .github/workflows/operations-tests.yml runs Maven tests with a Redis
+service, frontend tests and TypeScript checks, and Prometheus rule validation
+and evaluation of example alert time series. A Docker smoke job builds the
+production image, checks Docker readiness, creates a real room against disposable
+Redis, sends SIGTERM and asserts the 1012 close plus released Redis room and
+connection claims. Run the same test locally with Docker and Node 22 via
+`bash file_sharer_backend/scripts/container-smoke.sh`. Review all results before
+merging.
+
+Manual verification before production:
+
+- In staging use two backend processes on one Redis: verify the 21st same-IP
+  socket and 301st total socket are rejected, and closing a socket admits a
+  replacement. Kill a process without cleanup and verify connection lease
+  expiry. Verify owner-safe room cleanup and existing WebRTC behavior.
+- Confirm actual Render forwarding CIDRs and spoof resistance as described in
+  OPERATIONS.md. Do not enable broad proxy trust.
+- Stop/restart Redis with sockets open; /live must remain 200 and /ready must
+  become 503, then recover. Verify readiness response latency is below 5s and
+  no new signaling can bypass a failed Redis guard.
+- Send SIGTERM with several joined sockets; check 1012 close, no new admissions
+  and the released Redis keys. Also test a Redis outage during shutdown.
+- Build the Docker image and inspect its /ready-based health status; verify
+  actual Render health checks and the shutdown delay in dashboard.
+- Configure the metrics secret and private alert collector; verify 401/404
+  access checks, fired and recovered notifications, and Upstash usage.
+- TURN availability/cost checks are deferred until a TURN provider is chosen.
+
+### Operations results in this workspace
+
+- Frontend: **32 tests passed**, TypeScript checking passed.
+- Backend: offline Maven package succeeded. **22 unit test methods passed** via
+  the existing local JUnit-assertion/Mockito reflection harness, including the
+  earlier test methods. Maven Surefire remains blocked by its missing
+  surefire-junit-platform 3.2.5 dependency; its normal CI run is required.
+- Actual packaged backend smoke (prod profile, deliberately unavailable local
+  Redis, temporary token): /live 200, /ready 503, /metrics without bearer 401,
+  authenticated metrics show Redis and readiness down, new WebSocket closes
+  with retryable 1013, SIGTERM logs a completed empty drain.
+- YAML syntax, shell/Node container smoke script syntax, canonical deployment
+  path consistency, and git diff whitespace checks passed.
+- Not run locally: Redis integration test (no running Redis), live Docker
+  container smoke (Docker daemon stopped), promtool rule execution (not
+  installed), Render/Upstash multi-instance deployment, proxy-source verification,
+  actual alert delivery, or physical browser transfer tests. The CI workflow
+  supplies the real Redis, Docker and promtool runs after push.

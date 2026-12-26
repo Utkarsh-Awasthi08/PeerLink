@@ -1,6 +1,7 @@
 package com.peerlink.backend.config;
 
 import com.peerlink.backend.handler.SignalingHandler;
+import com.peerlink.backend.ops.OpsMetrics;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Lazy;
@@ -35,11 +36,12 @@ public class RedisConfig {
 
     @Bean
     public RedisMessageListenerContainer redisContainer(
-            RedisConnectionFactory connectionFactory, MessageListenerAdapter listenerAdapter, ChannelTopic topic) {
+            RedisConnectionFactory connectionFactory, MessageListenerAdapter listenerAdapter, ChannelTopic topic, OpsMetrics metrics) {
         RedisMessageListenerContainer container = new RedisMessageListenerContainer() {
             @Override public boolean isAutoStartup() { return false; }
         };
         container.setConnectionFactory(connectionFactory);
+        container.setErrorHandler(error -> metrics.record(OpsMetrics.Event.RELAY_ERROR));
         container.addMessageListener(listenerAdapter, topic);
         return container;
     }

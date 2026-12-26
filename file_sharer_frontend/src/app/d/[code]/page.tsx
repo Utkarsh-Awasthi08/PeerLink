@@ -43,6 +43,10 @@ export default function DownloadPage() {
     downloadDirectoryName,
     setDownloadDirectory,
     clearDownloadDirectory,
+    storageFallbackIndex,
+    cancelledTransferVersion,
+    autoDownloadAllowed,
+    requestMemoryDownload,
   } = usePeerLink({ role: 'receiver' });
 
   useEffect(() => {
@@ -54,6 +58,12 @@ export default function DownloadPage() {
       disconnect();
     };
   }, [connect, disconnect]);
+
+  // A user cancellation stops the whole pending queue until a new Get action.
+  useEffect(() => {
+    setDownloadQueue([]);
+    setPendingRequestIndex(null);
+  }, [cancelledTransferVersion]);
 
   // Handle newly downloaded file
   useEffect(() => {
@@ -84,12 +94,12 @@ export default function DownloadPage() {
 
   // Process the download queue sequentially
   useEffect(() => {
-    if (isPeerConnected && downloadingIndex === null && downloadQueue.length > 0) {
+    if (autoDownloadAllowed && isPeerConnected && downloadingIndex === null && downloadQueue.length > 0) {
       const nextIndex = downloadQueue[0];
       setDownloadQueue((prev) => prev.slice(1));
       requestFile(nextIndex);
     }
-  }, [downloadQueue, downloadingIndex, requestFile, isPeerConnected]);
+  }, [downloadQueue, downloadingIndex, requestFile, isPeerConnected, autoDownloadAllowed]);
 
   // Once downloadingIndex settles (to this file or anything else), the brief
   // pending window a "Get" click covers is over — clear it so the button
@@ -170,6 +180,19 @@ export default function DownloadPage() {
             {status}
           </div>
         </div>
+
+        {storageFallbackIndex !== null && (
+          <div className="mb-6 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
+            <p>Try a regular browser window to save to disk. For this file, you can also
+              choose a memory download (up to 64 MiB). It uses RAM and cannot resume
+              after a disconnect or page reload.</p>
+            <button onClick={requestMemoryDownload}
+              disabled={!isPeerConnected || downloadingIndex !== null}
+              className="mt-3 rounded-lg bg-blue-600 px-4 py-2 font-semibold text-white disabled:opacity-50">
+              Download this file in memory
+            </button>
+          </div>
+        )}
 
         {/* File Manifest List */}
         {manifest.length > 0 && (

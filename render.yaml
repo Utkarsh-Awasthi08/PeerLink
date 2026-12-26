@@ -1,15 +1,26 @@
+# Canonical Blueprint for the existing backend; do not create a second service.
 services:
   - type: web
     name: peerlink-backend
     runtime: docker
     plan: free
     rootDir: file_sharer_backend
-    dockerfilePath: Dockerfile
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
     healthCheckPath: /ready
+    maxShutdownDelaySeconds: 60
     envVars:
       - key: REDIS_URL
         sync: false
       - key: PEERLINK_ALLOWED_ORIGINS
         value: https://p2p-peer-link.vercel.app
-      - key: PEERLINK_TRUST_FORWARDED_FOR
-        value: "true"
+      - key: REDIS_CONNECT_TIMEOUT
+        value: 30s
+      - key: REDIS_COMMAND_TIMEOUT
+        value: 10s
+      # Set only after verifying the hosting proxy networks; otherwise leave empty.
+      - key: PEERLINK_TRUSTED_PROXY_CIDRS
+        sync: false
+      # Optional; generate a separate random secret to enable the metrics endpoint.
+      - key: PEERLINK_METRICS_TOKEN
+        sync: false

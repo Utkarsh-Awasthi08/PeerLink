@@ -65,7 +65,7 @@ export class Transfer {
     const key=type;
     check(!this.waiters.has(key));
     const p=new Promise((resolve,reject)=>this.waiters.set(key,{resolve,reject}));
-    const result=bounded(p,this.controller.signal,this.timeout).finally(()=>this.waiters.delete(key));
+    const result=bounded(p,this.controller.signal,type==='session_end_ack'?1500:this.timeout).finally(()=>this.waiters.delete(key));
     try { run(); } catch(e) { this.waiters.get(key)?.reject(e); }
     return result;
   }
@@ -100,7 +100,31 @@ export class Transfer {
     this.controller.signal.removeEventListener('abort',state.off);
     await bounded(success ? state.sink.close() : state.sink.abort(preserve),null,this.timeout);
   }
+  async endSession(reason='disconnect') {
+    const token=crypto.randomUUID();
+    this.endToken=token;
+    try {
+      await this.wait('session_end_ack',()=>this.emit({type:'session_end',token,reason}));
+    } finally {this.endToken=null;}
+  }
   input(data) {
+    // Process session intent before queued disk work. A channel close must not
+    // beat a disconnect message simply because a write is still in flight.
+    if(typeof data==='string' && data.length<512){
+      try {
+        const m=JSON.parse(data);
+        if(m?.v===3 && m.type==='session_end' && typeof m.token==='string'
+          && /^[a-f0-9-]{36}$/.test(m.token) && ['disconnect','kick'].includes(m.reason)){
+          this.emit({type:'session_end_ack',token:m.token});
+          this.cb.end?.(m.reason);
+          return;
+        }
+        if(m?.v===3 && m.type==='session_end_ack' && this.endToken===m.token){
+          this.waiters.get('session_end_ack')?.resolve(m);
+          return;
+        }
+      } catch { /* regular validation below handles malformed messages */ }
+    }
     // Bound application queues as well as the sender's transport queue.
     const size=typeof data==='string' ? data.length*2 : data.byteLength;
     if(size>CHUNK+2048 || this.queuedBytes+size>CHUNK*3) {
@@ -155,7 +179,7 @@ export class Transfer {
       this.cb.pause?.(m.type==='pause'); return; }
     const r=this.receiving;
     check(r && m.id===r.file.id,'Unsolicited transfer');
-    if(m.type==='preparing') { this.touch(); return; }
+    if(m.type==='preparing') { this.touch(); this.cb.preparing?.(); return; }
     if(m.type==='metadata') {
       check(m.size===r.file.size && m.name===r.file.name && m.offset===r.offset
         && /^[a-f0-9]{64}$/.test(m.checksum) && m.algorithm==='sha256-chain-64k-v1');

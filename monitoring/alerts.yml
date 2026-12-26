@@ -1,0 +1,86 @@
+groups:
+  - name: peerlink
+    rules:
+      - alert: PeerLinkScrapeUnavailable
+        expr: up{job="peerlink"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: PeerLink metrics cannot be reached
+      - alert: PeerLinkNotReady
+        expr: peerlink_ready{job="peerlink"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: PeerLink signaling is not ready
+      - alert: PeerLinkRedisErrors
+        expr: increase(peerlink_redis_error_total{job="peerlink"}[5m]) > 5
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Repeated Redis or subscriber errors
+      - alert: PeerLinkHeapPressure
+        expr: peerlink_jvm_heap_used_bytes{job="peerlink"} / peerlink_jvm_heap_max_bytes{job="peerlink"} > 0.85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: JVM heap is above 85 percent
+      - alert: PeerLinkContainerMemoryPressure
+        expr: peerlink_container_memory_used_bytes{job="peerlink"} / peerlink_container_memory_limit_bytes{job="peerlink"} > 0.85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Container memory is above 85 percent
+      - alert: PeerLinkCpuPressure
+        expr: peerlink_process_cpu_ratio{job="peerlink"} > 0.8
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: JVM process CPU is above 80 percent
+      - alert: PeerLinkConnectionPressure
+        expr: sum(peerlink_connections{job="peerlink"}) > 240
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Signaling is near its 300-connection shared limit
+      - alert: PeerLinkRepeatedJoinFailures
+        expr: increase(peerlink_room_not_found_total{job="peerlink"}[5m]) + increase(peerlink_join_rejected_total{job="peerlink"}[5m]) > 20
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Repeated missing rooms or rejected joins
+      - alert: PeerLinkRateLimitSpike
+        expr: increase(peerlink_rate_rejected_total{job="peerlink"}[5m]) + increase(peerlink_connection_rejected_total{job="peerlink"}[5m]) > 30
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Shared signaling limits are rejecting traffic
+      - alert: PeerLinkNegotiationFailures
+        expr: increase(peerlink_negotiation_failure_total{job="peerlink"}[5m]) + increase(peerlink_relay_error_total{job="peerlink"}[5m]) + increase(peerlink_transport_error_total{job="peerlink"}[5m]) > 10
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: WebRTC negotiation or signaling failures are increasing
+      - alert: PeerLinkForwardedIpIgnored
+        expr: increase(peerlink_proxy_header_ignored_total{job="peerlink"}[5m]) > 20
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Verify real client IP handling and trusted proxy settings
+      - alert: PeerLinkClaimCleanupFailures
+        expr: increase(peerlink_cleanup_failure_total{job="peerlink"}[5m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: A Redis claim cleanup failed; lease expiry is the fallback

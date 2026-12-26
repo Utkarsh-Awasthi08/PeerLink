@@ -1,8 +1,7 @@
 package com.peerlink.backend.config;
 
 import jakarta.annotation.PreDestroy;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import com.peerlink.backend.ops.OpsMetrics;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.data.redis.listener.RedisMessageListenerContainer;
@@ -15,12 +14,13 @@ import java.util.concurrent.TimeUnit;
 /** Keep HTTP alive during Redis outages; readiness stays 503 until subscription recovers. */
 @Component
 public class RedisSubscriptionLifecycle {
-    private static final Logger log = LoggerFactory.getLogger(RedisSubscriptionLifecycle.class);
+    private final OpsMetrics metrics;
     private final RedisMessageListenerContainer subscriber;
     private final ScheduledExecutorService recovery = Executors.newSingleThreadScheduledExecutor();
 
-    public RedisSubscriptionLifecycle(RedisMessageListenerContainer subscriber) {
+    public RedisSubscriptionLifecycle(RedisMessageListenerContainer subscriber, OpsMetrics metrics) {
         this.subscriber = subscriber;
+        this.metrics = metrics;
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -30,7 +30,7 @@ public class RedisSubscriptionLifecycle {
                 try {
                     subscriber.start();
                 } catch (Exception e) {
-                    log.warn("Redis signaling subscription unavailable; retrying in 10 seconds");
+                    metrics.record(OpsMetrics.Event.REDIS_ERROR);
                 }
             }
         }, 0, 10, TimeUnit.SECONDS);

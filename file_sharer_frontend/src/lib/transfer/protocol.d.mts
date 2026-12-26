@@ -14,7 +14,7 @@ export interface Sink {
 export class Transfer {
  constructor(send:(data:string|ArrayBuffer)=>void,callbacks?:{
  manifest?:(files:TransferFile[])=>void;queue?:(request:Request)=>void;request?:(request:Request)=>void;
- error?:(error:Error)=>void;cancel?:()=>void;pause?:(paused:boolean)=>void;
+ preparing?:()=>void;end?:(reason:string)=>void;error?:(error:Error)=>void;cancel?:()=>void;pause?:(paused:boolean)=>void;
  complete?:(file:TransferFile)=>void;sent?:(file:TransferFile)=>void;
  progress?:(index:number,bytes:number,total:number)=>void;
  },timeout?:number);
@@ -25,6 +25,7 @@ export class Transfer {
  receive(file:TransferFile,sink:Sink):Promise<void>;
  sendFile(file:TransferFile,blob:Blob,request:Request,paused?:()=>boolean):Promise<void>;
  finishReceive(success:boolean,preserve?:boolean):Promise<void>;
+ endSession(reason?:string):Promise<void>;
  cancel():Promise<void>;
  close():void;
 }

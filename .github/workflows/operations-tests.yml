@@ -1,0 +1,65 @@
+name: PeerLink tests
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          cache-dependency-path: file_sharer_backend/pom.xml
+      - name: Unit tests and two-client Redis integration test
+        working-directory: file_sharer_backend
+        env:
+          PEERLINK_REDIS_INTEGRATION: 'true'
+        run: mvn -B test
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: file_sharer_frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: file_sharer_frontend/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npx tsc --noEmit
+  monitoring:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate alert rules and evaluate example time series
+        run: |
+          docker run --rm -v "$PWD/monitoring:/config:ro" --workdir /config --entrypoint /bin/promtool prom/prometheus:v3.5.0 check rules alerts.yml
+          docker run --rm -v "$PWD/monitoring:/config:ro" --workdir /config --entrypoint /bin/promtool prom/prometheus:v3.5.0 test rules alerts.test.yml
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Docker readiness and real room cleanup on SIGTERM
+        run: bash file_sharer_backend/scripts/container-smoke.sh

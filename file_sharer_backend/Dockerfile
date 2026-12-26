@@ -57,13 +57,13 @@ ENV PORT=8080 \
     SPRING_PROFILES_ACTIVE=prod \
     JAVA_OPTS="-XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0 -Djava.security.egd=file:/dev/./urandom"
 
-# Docker healthcheck — Render also uses this to know whether the container is ready.
-# Every 30 seconds, curl hits the readiness endpoint. If it fails 3 times in a row,
-# Docker marks the container unhealthy and Render restarts it.
-# That readiness endpoint also pings Redis (see HealthController), so this healthcheck
-# doubles as a Redis keepalive — preventing Upstash from dropping idle TCP connections.
-HEALTHCHECK --interval=30s --timeout=15s --start-period=20s --retries=3 \
-  CMD curl -f http://localhost:${PORT}/ready || exit 1
+# Docker and Render use the same readiness route. The HTTP probe is fast and
+# reads cached dependency health, so frequent probes cannot flood Redis.
+# Unhealthy status alone does not mean standalone Docker restarts a container.
+HEALTHCHECK --interval=30s --timeout=6s --start-period=60s --retries=3 \
+  CMD curl --fail --silent --show-error --max-time 5 "http://127.0.0.1:${PORT}/ready" >/dev/null || exit 1
+
+STOPSIGNAL SIGTERM
 
 # Read the PORT environment variable at runtime so Render can inject its own port value.
 # exec replaces the shell process with the JVM process, giving signals (SIGTERM) directly

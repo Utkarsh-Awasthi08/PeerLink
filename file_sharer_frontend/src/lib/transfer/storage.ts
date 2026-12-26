@@ -1,4 +1,5 @@
 import { bounded, CHUNK, MAX_RAM, ZERO, check } from './protocol.mjs';
+import {StorageUnavailableError, OPT_IN_RAM_LIMIT} from './storagePolicy.mjs';
 
 export type Checkpoint = {offset:number; hash:string};
 export interface Sink {
@@ -17,12 +18,17 @@ export async function diskSink(id:string,size:number,onDone:(file:File)=>void|Pr
       && Number.isSafeInteger(value.offset) && value.offset>=0
       && (value.offset%CHUNK===0 || value.offset===size) && /^[a-f0-9]{64}$/.test(value.hash)) cp=value;
   } catch {}
-  const worker=new Worker('/opfs-sync-writer.worker.js');
+  let worker:Worker;
+  try {worker=new Worker('/opfs-sync-writer.worker.js');}
+  catch(error){throw new StorageUnavailableError('start-worker',error);}
   let serial=0;
   const pending=new Map<number,{resolve:(value:unknown)=>void;reject:(reason:Error)=>void}>();
   worker.onmessage=e=>{
     const entry=pending.get(e.data.rpc); if(!entry)return; pending.delete(e.data.rpc);
-    e.data.error ? entry.reject(new Error(e.data.error)) : entry.resolve(e.data.result);
+    if(e.data.error){
+      const error=new Error(e.data.error); error.name=e.data.errorName||'Error';
+      entry.reject(error);
+    }else entry.resolve(e.data.result);
   };
   worker.onerror=()=>{ for(const entry of pending.values()) entry.reject(new Error('Storage worker failed')); pending.clear(); };
   const rpc=async(type:string,chunk?:ArrayBuffer)=>{
@@ -34,7 +40,13 @@ export async function diskSink(id:string,size:number,onDone:(file:File)=>void|Pr
       }),null,30000);
     } finally { pending.delete(number); }
   };
-  try { await rpc('init'); } catch(e) {try{await rpc('close');}catch{}worker.terminate();throw e;}
+  try { await rpc('init'); } catch(error) {
+    try{await rpc('close');}catch{}worker.terminate();
+    // Preserve integrity failures as integrity failures; never offer a fallback that
+    // conceals a corrupt resume checkpoint.
+    if(error instanceof Error && /checkpoint|verification|shorter/.test(error.message))throw error;
+    throw new StorageUnavailableError('open-disk-storage',error);
+  }
   const stop=()=>{worker.terminate(); for(const p of pending.values())p.reject(new Error('Storage closed'));pending.clear();};
   return {
     ...cp,
@@ -61,11 +73,12 @@ export async function diskSink(id:string,size:number,onDone:(file:File)=>void|Pr
     },
   };
 }
-export function memorySink(size:number,onDone:(blob:Blob)=>void|Promise<void>):Sink {
-  check(size<=MAX_RAM,'Disk streaming is unavailable. RAM downloads are limited to 32 MiB.');
-  let chunks:ArrayBuffer[]=[];
+export function memorySink(size:number,onDone:(blob:Blob)=>void|Promise<void>,explicitMemoryChoice=false):Sink {
+  const limit=explicitMemoryChoice?OPT_IN_RAM_LIMIT:MAX_RAM;
+  check(Number.isSafeInteger(size) && size>=0 && size<=limit,`Memory download exceeds the ${limit / (1024*1024)} MiB limit.`);
+  let chunks:ArrayBuffer[]=[], received=0;
   return {offset:0,hash:ZERO,
-    async write(data){chunks.push(data);},
+    async write(data){check(received+data.byteLength<=size && received+data.byteLength<=limit,'Memory download exceeded its declared size');chunks.push(data);received+=data.byteLength;},
     async checkpoint(){},
     async close(){await onDone(new Blob(chunks));chunks=[];},
     async abort(){chunks=[];},

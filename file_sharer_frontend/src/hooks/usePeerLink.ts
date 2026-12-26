@@ -3,6 +3,7 @@ import {generateCode,generateTransferId,isRoomCode} from '@/lib/roomCode';
 import {signalingUrl} from '@/lib/publicConfig';
 import {Transfer,manifest as validateManifest,safeName,bounded, type TransferFile} from '@/lib/transfer/protocol.mjs';
 import {diskSink,memorySink} from '@/lib/transfer/storage';
+import {StorageUnavailableError,canOfferMemoryDownload} from '@/lib/transfer/storagePolicy.mjs';
 export {generateCode} from '@/lib/roomCode';
 
 type Role='sender'|'receiver';
@@ -27,6 +28,8 @@ export function usePeerLink({role,code:initialCode}:{role:Role;code?:string}) {
  const [queuedFiles,setQueued]=useState<Set<number>>(new Set());
  const [completedFiles,setCompleted]=useState<Set<number>>(new Set());
  const [receivedFile,setReceived]=useState<ReceivedFile|null>(null);
+ const [cancelledTransferVersion,setCancelledTransferVersion]=useState(0);
+ const [storageFallbackIndex,setStorageFallbackIndex]=useState<number|null>(null);
  const [downloadDirectoryName,setDirectoryName]=useState<string|null>(null);
  const wsRef=useRef<WebSocket|null>(null), pcRef=useRef<RTCPeerConnection|null>(null);
  const dcRef=useRef<RTCDataChannel|null>(null), engineRef=useRef<Transfer|null>(null);
@@ -38,10 +41,11 @@ export function usePeerLink({role,code:initialCode}:{role:Role;code?:string}) {
  const roomRef=useRef(initialCode||'');
  const generation=useRef(0), retryRef=useRef(0), intentional=useRef(false);
  const reconnectRef=useRef<ReturnType<typeof setTimeout>|null>(null);
+ const negotiationTimerRef=useRef<ReturnType<typeof setTimeout>|null>(null);
  const heartbeatRef=useRef<ReturnType<typeof setInterval>|null>(null);
  const wakeRef=useRef<{release():Promise<void>}|null>(null);
  const metricRef=useRef({time:0,bytes:0});
- const requestRef=useRef<(index:number)=>Promise<void>>(async()=>{});
+ const requestRef=useRef<(index:number,memory?:boolean)=>Promise<void>>(async()=>{});
  const connectRef=useRef<(room:string)=>Promise<void>>(async()=>{});
  const release=useCallback(()=>{
    void wakeRef.current?.release().catch(()=>{}); wakeRef.current=null;setSpeed(0);setEta(null);
@@ -60,7 +64,14 @@ export function usePeerLink({role,code:initialCode}:{role:Role;code?:string}) {
    try {await engine?.finishReceive(false,preserve);} catch {}
    finishUI();
  },[finishUI]);
+ const stopAutoRetry=useCallback(()=>{
+   intentional.current=true;resumeIndex.current=null;
+   if(reconnectRef.current)clearTimeout(reconnectRef.current);
+   reconnectRef.current=null;
+ },[]);
  const clearTimers=useCallback(()=>{
+   if(negotiationTimerRef.current)clearTimeout(negotiationTimerRef.current);
+   negotiationTimerRef.current=null;
    if(reconnectRef.current)clearTimeout(reconnectRef.current);
    if(heartbeatRef.current)clearInterval(heartbeatRef.current);
    reconnectRef.current=null;heartbeatRef.current=null;
@@ -89,14 +100,14 @@ export function usePeerLink({role,code:initialCode}:{role:Role;code?:string}) {
    shareFiles(all);
  },[shareFiles]);
  const scheduleRetry=useCallback(()=>{
-   if(intentional.current || reconnectRef.current)return;
+   if(intentional.current || reconnectRef.current || (role==='receiver' && dcRef.current?.readyState==='open'))return;
    if(retryRef.current>=4){setStatus('Connection lost. Retry this invite to resume saved downloads.');return;}
    const delay=Math.min(1000*2**retryRef.current++,8000);
    setStatus('Connection interrupted. Reconnecting; partial downloads are saved.');
    reconnectRef.current=setTimeout(()=>{
-     reconnectRef.current=null; void connectRef.current(roomRef.current);
+     reconnectRef.current=null; if(!intentional.current)void connectRef.current(roomRef.current);
    },delay);
- },[]);
+ },[role]);
  const setupChannel=useCallback((dc:RTCDataChannel)=>{
    dcRef.current=dc;dc.binaryType='arraybuffer';
    const engine=new Transfer(data=>{
@@ -143,23 +154,40 @@ export function usePeerLink({role,code:initialCode}:{role:Role;code?:string}) {
        finishUI();setStatus('Download failed: '+error.message);
        if(error.message.includes('retry to resume'))dc.close();
      },
-     cancel:()=>{resumeIndex.current=null;finishUI();setStatus('Transfer cancelled by peer.');},
+     cancel:()=>{
+       stopAutoRetry();setQueued(new Set());finishUI();setCancelledTransferVersion(v=>v+1);
+       setStatus('Transfer cancelled by peer. Choose Get to download again.');
+     },
+     preparing:()=>{if(engineRef.current===engine)setStatus('Sender is checking the file before transfer…');},
+     end:()=>{
+       stopAutoRetry();clearTimers();setConnected(false);setCancelledTransferVersion(v=>v+1);
+       setManifest([]);manifestRef.current=[];setStorageFallbackIndex(null);
+       const activeDc=dcRef.current;dcRef.current=null;
+       void stopTransfer(false).then(()=>activeDc?.close());
+       pcRef.current?.close();wsRef.current?.close();
+       setStatus('Disconnected by sender.');
+     },
      pause:value=>{setIsPaused(value);},
    });
    engineRef.current=engine;
    dc.onmessage=e=>{if(engineRef.current===engine)engine.input(e.data);};
    dc.onopen=()=>{
      if(dcRef.current!==dc)return;
+     if(negotiationTimerRef.current)clearTimeout(negotiationTimerRef.current);
+     negotiationTimerRef.current=null;
      retryRef.current=0;setConnected(true);setStatus('Peer connected! Ready for transfer.');
      if(role==='sender')publishManifest();
    };
    dc.onclose=()=>{
      if(dcRef.current!==dc)return;
      setConnected(false);
-     void stopTransfer(true).then(()=>{if(role==='receiver')scheduleRetry();});
+     void stopTransfer(!intentional.current).then(()=>{
+       // Old-channel cleanup must never start a second negotiation for a newer peer.
+       if(dcRef.current===dc && role==='receiver' && !intentional.current)scheduleRetry();
+     });
    };
    dc.onerror=()=>{if(dcRef.current===dc)dc.close();};
- },[role,wake,finishUI,publishManifest,stopTransfer,scheduleRetry]);
+ },[role,wake,finishUI,publishManifest,stopTransfer,scheduleRetry,stopAutoRetry,clearTimers]);
  const connect=useCallback(async(room:string)=>{
    if(!isRoomCode(room)){setStatus('Invalid invite code.');return;}
    const previousRoom=roomRef.current;
@@ -181,11 +209,29 @@ export function usePeerLink({role,code:initialCode}:{role:Role;code?:string}) {
    let pc:RTCPeerConnection|null=preservePeer?pcRef.current:null;
    let candidates:RTCIceCandidateInit[]=[];
    let queue=Promise.resolve();
-   let timer:ReturnType<typeof setTimeout>|null=setTimeout(()=>ws.close(4000,'Negotiation timed out'),20000);
+   let joined=false, failureReported=false;
+   // Report only a fixed control message, never an error string, file name, or SDP.
+   const reportNegotiationFailure=()=>{
+     if(joined && !failureReported && current() && !intentional.current){
+       failureReported=true;
+       try {send('negotiation_failed');} catch {}
+     }
+   };
    const current=()=>gen===generation.current && wsRef.current===ws;
    const send=(type:string,payload?:unknown)=>{
      if(current()&&ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type,code:room,role,...(payload?{payload}:{})}));
    };
+   let timer:ReturnType<typeof setTimeout>;
+   const armNegotiationTimer=(ms:number)=>{
+     if(timer)clearTimeout(timer);
+     const id=setTimeout(()=>{
+       if(negotiationTimerRef.current===id && current() && dcRef.current?.readyState!=='open' && !intentional.current){
+         reportNegotiationFailure();ws.close(4000,'Negotiation timed out');
+       }
+     },ms);
+     timer=id;negotiationTimerRef.current=id;
+   };
+   armNegotiationTimer(20000);
    const peer=()=>{
      pc?.close();pc=new RTCPeerConnection({iceServers:ICE});pcRef.current=pc;
      const active=pc;
@@ -193,7 +239,7 @@ export function usePeerLink({role,code:initialCode}:{role:Role;code?:string}) {
      pc.ondatachannel=e=>{if(current())setupChannel(e.channel);else e.channel.close();};
      pc.onconnectionstatechange=()=>{
        if(!current() || pcRef.current!==active)return;
-       if(active.connectionState==='failed'){dcRef.current?.close();if(role==='receiver')scheduleRetry();}
+       if(active.connectionState==='failed'){reportNegotiationFailure();dcRef.current?.close();if(role==='receiver')scheduleRetry();}
      };
      return pc;
    };
@@ -207,11 +253,12 @@ export function usePeerLink({role,code:initialCode}:{role:Role;code?:string}) {
        if(!current())return;
        const m=JSON.parse(e.data);if(m.code!==room)return;
        if(m.type==='room_created'){
-         setCode(room);setStatus('Connected. Waiting for peer…');
-         if(timer)clearTimeout(timer);timer=null;
+         joined=true;setCode(room);setStatus('Connected. Waiting for peer…');
+         clearTimeout(timer);if(negotiationTimerRef.current===timer)negotiationTimerRef.current=null;
        } else if(m.type==='room_joined'){
-         setCode(room);
+         joined=true;setCode(room);
        } else if(m.type==='join'&&role==='sender'){
+         intentional.current=false;failureReported=false;armNegotiationTimer(30000);
          // A newly authorized receiver replaces a dead connection.
          const previous=dcRef.current;dcRef.current=null;previous?.close();
          await stopTransfer(true);
@@ -220,17 +267,20 @@ export function usePeerLink({role,code:initialCode}:{role:Role;code?:string}) {
          const offer=await active.createOffer();await active.setLocalDescription(offer);
          send('offer',offer);
        } else if(m.type==='offer'&&role==='receiver'){
+         armNegotiationTimer(30000);
          const active=peer();await active.setRemoteDescription(m.payload);await flush();
          const answer=await active.createAnswer();await active.setLocalDescription(answer);send('answer',answer);
-         if(timer)clearTimeout(timer);timer=null;
        } else if(m.type==='answer'&&pc){
          await pc.setRemoteDescription(m.payload);await flush();
        } else if(m.type==='ice-candidate'){
          if(pc?.remoteDescription)await pc.addIceCandidate(m.payload);
          else {if(candidates.length>=100)throw new Error('Too many ICE candidates');candidates.push(m.payload);}
        } else if(m.type==='kicked'){
-         intentional.current=true;setStatus('Disconnected by sender.');
-         dcRef.current=null;await stopTransfer(false);pc?.close();ws.close();
+         stopAutoRetry();clearTimers();setConnected(false);setCancelledTransferVersion(v=>v+1);
+         setManifest([]);manifestRef.current=[];setStorageFallbackIndex(null);
+         const activeDc=dcRef.current;dcRef.current=null;
+         await stopTransfer(false);activeDc?.close();pc?.close();ws.close();
+         setStatus('Disconnected by sender.');
        } else if(m.type==='room_not_found'){
          ws.close(4000,'Room unavailable; retrying');
        } else if(m.type==='room_full'){
@@ -240,11 +290,14 @@ export function usePeerLink({role,code:initialCode}:{role:Role;code?:string}) {
          if(role==='sender' && retryRef.current++<4)void connectRef.current(generateCode());
          else {intentional.current=true;setStatus('Invite is no longer available.');ws.close();}
        }
-     }).catch(()=>{if(current())ws.close(4000,'Negotiation failed');});
+     }).catch(()=>{if(current()){reportNegotiationFailure();ws.close(4000,'Negotiation failed');}});
    };
-   ws.onerror=()=>{if(current())setStatus('Signaling unavailable. Retrying…');};
+   ws.onerror=()=>{
+     if(!current() || intentional.current)return;
+     if(dcRef.current?.readyState!=='open')setStatus('Signaling unavailable.');
+   };
    ws.onclose=e=>{
-     if(timer)clearTimeout(timer);timer=null;
+     clearTimeout(timer);if(negotiationTimerRef.current===timer)negotiationTimerRef.current=null;
      if(!current())return;
      if(heartbeatRef.current)clearInterval(heartbeatRef.current);
      heartbeatRef.current=null;
@@ -253,19 +306,20 @@ export function usePeerLink({role,code:initialCode}:{role:Role;code?:string}) {
      // Keep an existing direct transfer alive; receiver can reconnect when it drops.
      if(dcRef.current?.readyState==='open'){
        if(role==='sender')scheduleRetry();
-       else setStatus('Signaling offline; direct transfer continues.');
+       // Receiver keeps the current transfer/status; no reconnect is needed.
        return;
      }
      scheduleRetry();
    };
- },[role,clearTimers,stopTransfer,setupChannel,scheduleRetry]);
+ },[role,clearTimers,stopTransfer,setupChannel,scheduleRetry,stopAutoRetry]);
  connectRef.current=connect;
- const requestFile=useCallback(async(index:number)=>{
+ const requestFile=useCallback(async(index:number,explicitMemoryChoice=false)=>{
    const engine=engineRef.current,dc=dcRef.current;
    const file=manifestRef.current.find(f=>f.index===index);
    if(role!=='receiver'||!engine||!file||dc?.readyState!=='open'||busyRef.current)return;
-   const token=++requestToken.current;resumeIndex.current=index;
-   busyRef.current=true;setDownloading(index);setStatus('Preparing download…');void wake();
+   intentional.current=false;
+   const token=++requestToken.current;resumeIndex.current=index;setStorageFallbackIndex(null);
+   busyRef.current=true;setProgress(0);setDownloading(index);setStatus('Preparing download…');void wake();
    let sink;
    try {
      const onDone=async(blob:Blob)=>{
@@ -282,17 +336,27 @@ export function usePeerLink({role,code:initialCode}:{role:Role;code?:string}) {
            .then(dir=>dir.removeEntry(file.id)).catch(()=>{});
        }});
      };
-     if(typeof navigator.storage?.getDirectory === 'function') {
-       const estimate=await navigator.storage.estimate();
+     if(explicitMemoryChoice) {
+       // Only the user-facing button enables this path. Do not enter automatically
+       // after a worker, quota, write, or checksum failure.
+       sink=memorySink(file.size,onDone,true);
+     } else if(typeof navigator.storage?.getDirectory === 'function') {
+       const estimate=await navigator.storage.estimate().catch(()=>({} as StorageEstimate));
        if(estimate.quota && file.size>estimate.quota)throw new Error('File exceeds browser storage quota');
        sink=await diskSink(file.id,file.size,onDone);
-     } else sink=memorySink(file.size,onDone);
+     } else {
+       try {sink=memorySink(file.size,onDone);}
+       catch(error){throw new StorageUnavailableError('disk-api-unavailable',error);}
+     }
      if(engine!==engineRef.current || token!==requestToken.current) {await sink.abort(true);return;}
      metricRef.current={time:0,bytes:sink.offset};
      await engine.receive(file,sink);
      setStatus(sink.offset?'Resuming saved download…':'Receiving…');
    }catch(error){
      try{await sink?.abort(false);}catch{}
+     if(token!==requestToken.current)return;
+     if(!explicitMemoryChoice && error instanceof StorageUnavailableError && canOfferMemoryDownload(file.size))
+       setStorageFallbackIndex(index);
      finishUI();setStatus('Download failed: '+(error as Error).message);
    }
  },[role,wake,finishUI]);
@@ -300,23 +364,42 @@ export function usePeerLink({role,code:initialCode}:{role:Role;code?:string}) {
  const pause=useCallback(()=>{pausedRef.current=true;setIsPaused(true);engineRef.current?.emit({type:'pause'});},[]);
  const resume=useCallback(()=>{pausedRef.current=false;setIsPaused(false);engineRef.current?.emit({type:'resume'});},[]);
  const cancelTransfer=useCallback(()=>{
-   ++requestToken.current;resumeIndex.current=null;
+   ++requestToken.current;stopAutoRetry();setCancelledTransferVersion(v=>v+1);
    void engineRef.current?.cancel().finally(()=>{finishUI();setStatus('Transfer cancelled.');});
- },[finishUI]);
+ },[finishUI,stopAutoRetry]);
  const disconnect=useCallback(()=>{
-   intentional.current=true;++generation.current;clearTimers();
-   void stopTransfer(true);
-   const ws=wsRef.current,dc=dcRef.current;wsRef.current=null;dcRef.current=null;
-   ws?.close();dc?.close();pcRef.current?.close();pcRef.current=null;setConnected(false);setCode(null);
- },[clearTimers,stopTransfer]);
+   stopAutoRetry();++generation.current;clearTimers();setConnected(false);setCode(null);
+   const engine=engineRef.current,ws=wsRef.current,dc=dcRef.current,pc=pcRef.current;
+   // Send intent over both available paths before closing either connection.
+   const notified=role==='sender' && dc?.readyState==='open'
+     ? engine?.endSession('disconnect').catch(()=>{}) : Promise.resolve();
+   if(role==='sender' && ws?.readyState===WebSocket.OPEN)
+     ws.send(JSON.stringify({type:'kick_receiver',code:roomRef.current,role}));
+   void Promise.resolve(notified).finally(()=>{
+     if(wsRef.current===ws)wsRef.current=null;
+     if(dcRef.current===dc)dcRef.current=null;
+     if(pcRef.current===pc)pcRef.current=null;
+     if(engineRef.current===engine)void stopTransfer(role!=='sender');
+     else {engine?.close();void engine?.finishReceive(false,role!=='sender');}
+     ws?.close();dc?.close();pc?.close();
+   });
+ },[role,clearTimers,stopTransfer,stopAutoRetry]);
  const disconnectPeer=useCallback((refresh=false)=>{
    if(role!=='sender')return;
-   if(wsRef.current?.readyState===WebSocket.OPEN)
-     wsRef.current.send(JSON.stringify({type:'kick_receiver',code:roomRef.current,role}));
-   const dc=dcRef.current;dcRef.current=null;dc?.close();pcRef.current?.close();
-   void stopTransfer(false);setConnected(false);
-   if(refresh)void connectRef.current(generateCode());
- },[role,stopTransfer]);
+   stopAutoRetry();setConnected(false);
+   const engine=engineRef.current,dc=dcRef.current,pc=pcRef.current,ws=wsRef.current;
+   const notified=dc?.readyState==='open'?engine?.endSession(refresh?'kick':'disconnect').catch(()=>{}):Promise.resolve();
+   if(ws?.readyState===WebSocket.OPEN)
+     ws.send(JSON.stringify({type:'kick_receiver',code:roomRef.current,role}));
+   void Promise.resolve(notified).finally(async()=>{
+     if(dcRef.current===dc)dcRef.current=null;
+     if(engineRef.current===engine)await stopTransfer(false);
+     else {engine?.close();await engine?.finishReceive(false,false);}
+     dc?.close();pc?.close();
+     if(refresh)void connectRef.current(generateCode());
+     else setStatus('Receiver disconnected. Waiting for a new receiver.');
+   });
+ },[role,stopTransfer,stopAutoRetry,clearTimers]);
  const setDownloadDirectory=useCallback(async()=>{
    try {
      const win=window as unknown as {showDirectoryPicker?: (o:{mode:string})=>Promise<FileSystemDirectoryHandle>};
@@ -330,6 +413,10 @@ export function usePeerLink({role,code:initialCode}:{role:Role;code?:string}) {
    void engineRef.current?.finishReceive(false,true);wsRef.current?.close();dcRef.current?.close();pcRef.current?.close();release();
  },[clearTimers,release]);
  return {code,status,progress,fileProgresses,isPaused,speedBytesPerSec,etaSeconds,isPeerConnected,
+   autoDownloadAllowed:!intentional.current,cancelledTransferVersion,storageFallbackIndex,
+   requestMemoryDownload:()=>{
+     if(storageFallbackIndex!==null)void requestRef.current(storageFallbackIndex,true);
+   },
    roomTimeRemaining:null,manifest,downloadingIndex,isStreaming,queuedFiles,completedFiles,receivedFile,
    connect,shareFiles,addFiles,sendQueueSignal:(index:number)=>{
      const file=manifestRef.current.find(f=>f.index===index);

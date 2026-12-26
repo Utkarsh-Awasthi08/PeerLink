@@ -47,6 +47,6 @@ self.onmessage=event=>{
         await dir.removeEntry(m.id);
       }
       self.postMessage({rpc:m.rpc,result});
-    } catch(error) { self.postMessage({rpc:m.rpc,error:String(error.message||error)}); }
+    } catch(error) { self.postMessage({rpc:m.rpc,error:String(error.message||error),errorName:String(error.name||'Error')}); }
   });
 };

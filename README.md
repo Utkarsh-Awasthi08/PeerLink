@@ -21,8 +21,11 @@ Disk downloads use a dedicated OPFS worker. The receiver can resume from a flush
 verified checkpoint after a network interruption or receiver reload, while the sender
 tab and staged source remain available. Cancel discards the active partial; temporary
 connection loss preserves it. A saved folder is used only after verification.
-Browsers without OPFS support are limited to 32 MiB in RAM. OPFS failures are reported
-instead of silently putting large files in memory.
+Browsers without OPFS support default to a 32 MiB RAM limit. If disk storage cannot
+open (for example in Safari Private Browsing), the receiver gets a clear error. For
+files up to 64 MiB, an explicit "Download this file in memory" action is available.
+It does not resume after interruption or reload. No OPFS error silently switches to RAM;
+larger files require working disk storage in a regular browser window.
 
 See [TESTING.md](TESTING.md) for written tests, browser checks and limitations.
 
@@ -42,9 +45,13 @@ four attempts with 1, 2, 4 and 8-second delays. Lost Pub/Sub messages are recove
 fresh bounded negotiation, not replayed blindly.
 
 Redis subscription startup runs independently of HTTP startup and retries every ten
-seconds. /live only checks HTTP liveness; /ready (also /health) returns 503 until Redis
-PING and the signaling subscription both work. Redis connect timeout defaults to thirty
-seconds and command timeout to ten; environment overrides are supported.
+seconds. /live only checks HTTP liveness; /ready (also /health) checks a recent
+background Redis PING and the signaling subscription, and returns 503 while draining.
+Redis connect timeout defaults to thirty seconds and command timeout to ten;
+environment overrides are supported. Concurrent connection and signaling rate limits
+are shared across instances with Redis; additional local limits protect each process.
+See [OPERATIONS.md](OPERATIONS.md) for exact limits, proxy verification, metrics,
+alerts, deployment and graceful shutdown.
 
 ## Local development
 
@@ -67,9 +74,13 @@ Run `npm run dev` inside file_sharer_frontend.
 Render backend environment:
 - REDIS_URL: the rotated Redis TLS connection URL (never commit it).
 - PEERLINK_ALLOWED_ORIGINS=https://p2p-peer-link.vercel.app
-- PEERLINK_TRUST_FORWARDED_FOR=true only for trusted Render ingress.
+- PEERLINK_TRUSTED_PROXY_CIDRS: verified immediate/trusted proxy networks only.
+  Empty by default; the retired PEERLINK_TRUST_FORWARDED_FOR flag is ignored.
+  See OPERATIONS.md before enabling forwarded IPs on Render.
+- PEERLINK_METRICS_TOKEN: optional separate server-only metrics bearer token.
 - Optional REDIS_CONNECT_TIMEOUT=30s and REDIS_COMMAND_TIMEOUT=10s.
-- Health check path: /ready.
+- Health check path: /ready; shutdown delay: 60 seconds.
+- Canonical Blueprint: repository-root render.yaml.
 
 Docker activates the prod Spring profile and requires REDIS_URL. Local development
 allows localhost frontend origins; production defaults to the exact Vercel origin.
@@ -88,3 +99,17 @@ WebRTC encrypts the transport; the service does not independently verify the hum
 identity of each peer. Invites are bearer secrets. The signaling backend handles
 connection metadata, not file content. Direct connection availability still depends
 on the networks involved and any configured TURN service.
+
+## Intentional stops and reconnects
+
+Sender Disconnect Peer, Kick & New Code and Cancel & Start Over announce departure
+over the data channel and signaling path. The sender waits up to 1.5 seconds for the
+receiver acknowledgement before teardown. Departure signals bypass pending disk work.
+The receiver cancels scheduled retries, clears its download queue and discards the active
+partial on an intentional departure. Per-file Cancel leaves the connection usable but
+stops the queued downloads and automatic resume until the receiver chooses Get again.
+
+A live data channel clears the negotiation timer. Signaling-only errors do not restart
+an open receiver data channel or replace transfer progress with a reconnecting message.
+Abrupt process termination or loss of both notification paths can still look like a
+network interruption because no intentional departure signal can be delivered.

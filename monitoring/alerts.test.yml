@@ -1,0 +1,37 @@
+rule_files:
+  - alerts.yml
+evaluation_interval: 30s
+tests:
+  - interval: 30s
+    input_series:
+      - series: 'peerlink_ready{job="peerlink",instance="test"}'
+        values: '0+0x8'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: PeerLinkNotReady
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: PeerLinkNotReady
+        exp_alerts:
+          - exp_labels:
+              job: peerlink
+              instance: test
+              severity: critical
+            exp_annotations:
+              summary: PeerLink signaling is not ready
+  - interval: 30s
+    input_series:
+      - series: 'peerlink_room_not_found_total{job="peerlink",instance="test"}'
+        values: '0+5x12'
+      - series: 'peerlink_join_rejected_total{job="peerlink",instance="test"}'
+        values: '0+0x12'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: PeerLinkRepeatedJoinFailures
+        exp_alerts:
+          - exp_labels:
+              job: peerlink
+              instance: test
+              severity: warning
+            exp_annotations:
+              summary: Repeated missing rooms or rejected joins

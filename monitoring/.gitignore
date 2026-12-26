@@ -1,0 +1,3 @@
+/secrets/
+/alertmanager.yml
+/prometheus.local.yml

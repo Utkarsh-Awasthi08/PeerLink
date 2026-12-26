@@ -145,3 +145,12 @@ test('connection interruption preserves the last committed checkpoint for a new 
    }finally{second.close();}
  }finally{first.close();}
 });
+test('intentional session end bypasses queued disk work and is acknowledged immediately',()=>{
+ let ended=false;
+ const outgoing=[];
+ const receiver=new Transfer(data=>outgoing.push(JSON.parse(data)),{end:()=>ended=true});
+ receiver.queue=new Promise(()=>{}); // a simulated slow disk write
+ receiver.input(JSON.stringify({v:3,type:'session_end',token:crypto.randomUUID(),reason:'kick'}));
+ assert.equal(ended,true);assert.equal(outgoing[0].type,'session_end_ack');
+ receiver.close();
+});
