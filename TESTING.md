@@ -71,8 +71,10 @@ or reloading the receiver can resume while the sender keeps the same staged file
 transfer IDs. Sender reload, new invites, revoked permissions and browser storage eviction
 can require restarting. Checkpoints older than 24 hours are not resumed automatically.
 Browser background throttling may interrupt heartbeats; no background-service guarantee
-is made. Every storage RPC/network wait has a 30-second deadline, final export 120 seconds;
-extremely slow devices/huge verification passes can hit these limits and require retry.
+is made. Storage RPCs and protocol ACK/idle waits have a 30-second deadline. The receiver
+finalization and sender completion ACK also time out after 30 seconds; the selected-folder
+pipe has an internal 120-second timeout but is subject to that shorter outer deadline.
+Extremely slow devices or huge verification passes can hit these limits and require retry.
 
 ## Results in this workspace
 
@@ -197,3 +199,78 @@ Manual verification before production:
   installed), Render/Upstash multi-instance deployment, proxy-source verification,
   actual alert delivery, or physical browser transfer tests. The CI workflow
   supplies the real Redis, Docker and promtool runs after push.
+
+## P2 product quality and maintainability
+
+Branch: fix/product-quality-maintainability.
+
+The frontend hook now delegates to independently testable modules for signaling,
+WebRTC, transfer-session state, destination selection/export and resource cleanup.
+The original protocol, disk worker, room-code and intentional-close tests remain.
+The TypeScript test loader executes the actual dependency graph with isolated
+browser globals, rather than copying logic into test snippets.
+
+### Written regression coverage
+
+- Classify permission denial, quota exhaustion, unavailable OPFS, checksum failures,
+  timeout and folder-picker cancellation into recovery instructions; do not expose
+  arbitrary exception text.
+- An OPFS open failure does not silently switch to RAM; explicit memory selection
+  and the missing-API default path remain separate, and quota rejection opens no writer.
+- Cancelling folder selection keeps the previous folder; only verified completion
+  exports to that folder.
+- Cancel while disk storage is still opening: abort the late sink without retaining
+  a partial, sending a file request or changing cancellation status.
+- Release a wake lock that resolves after cancellation.
+- Browser download handoff removes the temporary anchor, revokes the object URL
+  and requests staging cleanup; clearing received state releases the retained Blob.
+- An obsolete asynchronous WebRTC offer cannot update a replacement connection.
+- Exhaust four automatic retries, then retry manually with a new bounded budget.
+- Fatal receive-window violations stop the unusable data channel and permit
+  explicit retry without automatic reconnect loops.
+- Starting a new share during an old departure handshake cannot publish the new
+  manifest to the previous receiver.
+- Two connected transfer sessions use the actual v3 protocol to share, receive
+  and verify a file; the same staged source retains its transfer ID, and success
+  is recorded only after the receiver's confirmation.
+- Typed state snapshots remain immutable; subscription cleanup works.
+- Render the actual status and progress components: polite information, assertive
+  errors, a labelled retry control, bounded progress values and no per-chunk live
+  region announcements.
+- The Next.js configuration has no upload/download proxy rewrites, preserves
+  invite privacy headers and rejects local/insecure production signaling.
+- Public copy no longer promises unlimited sizes, zero RAM usage or independent
+  end-to-end identity verification; obsolete marketing artwork is removed.
+
+### Browser acceptance checklist
+
+Automated browser simulations and server rendering do not replace testing native
+APIs and assistive technology. Before a public rollout:
+
+- Use actual Safari (including Private Browsing), Chrome and Firefox with a small
+  file, the previously problematic 41.6 MB video, and a large disk-backed file.
+  Verify original/saved bytes and graceful quota/permission failures.
+- Use keyboard-only navigation and VoiceOver/NVDA: file picker, invite form, copy
+  controls, QR dialog (focus stays inside, Escape closes and returns focus), Get,
+  Cancel, Retry, progress, completion, and error announcements.
+- Deny clipboard access: the copy action must not incorrectly report success.
+- Cancel the folder picker, choose a writable empty folder, and check native save
+  prompts; deny browser downloads and verify that a request is not represented
+  as a guaranteed saved file.
+- Add files during an active transfer, queue multiple downloads, cancel and start
+  a fresh share promptly. Verify no unintended receiver reconnection or stale
+  manifest, and that navigation preserves the sender session.
+- Force WebSocket loss while WebRTC remains open, then lose the actual data channel:
+  progress must survive signaling-only loss; interrupted disk transfers can resume.
+- Compare the rendered public pages at mobile and desktop widths and verify the
+  updated README against configured production settings.
+
+### P2 results in this workspace
+
+- **49 frontend tests passed** (32 existing plus 17 new regressions), using
+  `npm test`. TypeScript `npx tsc --noEmit` passed.
+- Production frontend build with the configured HTTPS/WSS origins passed.
+- Git diff whitespace checks passed.
+- No backend code, wire-format version, TURN configuration, deployment settings
+  or Redis credentials were changed. Real Safari/Chrome/device transfers,
+  assistive-technology acceptance and production deployment remain unverified.

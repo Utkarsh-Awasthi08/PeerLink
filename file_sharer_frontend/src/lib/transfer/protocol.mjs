@@ -75,7 +75,7 @@ export class Transfer {
     const controller=new AbortController();
     const off=()=>controller.abort(); this.controller.signal.addEventListener('abort',off,{once:true});
     const state={file,sink,controller,offset:sink.offset||0,hash:sink.hash||ZERO,off};
-    this.receiving=state; this.touch();
+    this.receiving=state; this.remotePaused=false; this.touch();
     this.emit({type:'request',id:file.id,index:file.index,offset:state.offset,hash:state.hash});
   }
   touch() {
@@ -169,7 +169,7 @@ export class Transfer {
       this.cb.request?.(m); return;
     }
     if(m.type==='cancel') {
-      if(this.sending?.file.id===m.id) this.sending.controller.abort();
+      if(this.sending?.file.id===m.id) { this.sending.controller.abort(); this.cb.cancel?.(); }
       if(this.receiving?.file.id===m.id) { await this.finishReceive(false); this.cb.cancel?.(); }
       return;
     }

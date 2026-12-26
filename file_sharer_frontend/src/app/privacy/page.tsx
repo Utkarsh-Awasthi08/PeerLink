@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import Image from 'next/image';
+import TransferPath from '@/components/TransferPath';
 import {
   FiShield, FiEyeOff, FiServer, FiLock, FiTrash2,
   FiArrowRight, FiAlertCircle,
@@ -8,74 +8,69 @@ import {
 
 export const metadata: Metadata = {
   title: 'Privacy Policy — PeerLink',
-  description: "PeerLink's privacy commitment: we cannot see your files, we do not store them, and the architecture is designed so that no one can.",
+  description: "How PeerLink handles signaling metadata, encrypted WebRTC transfers, peer identity and local browser storage.",
 };
 
 const SECTIONS = [
   {
     icon: FiEyeOff,
     gradient: 'from-blue-500 to-indigo-600',
-    title: 'What we can see — almost nothing',
+    title: 'Connection metadata and service operation',
     paragraphs: [
-      'When you use PeerLink, the only information that touches our servers is the minimum required to connect two browsers: a cryptographically random 10-character room code, and the WebRTC connection metadata (SDP offer/answer and ICE candidates). This metadata describes how to establish the encrypted channel — it contains your public IP address and port numbers, but not a single byte of your file content or file names.',
-      'Once the WebRTC data channel is established, file bytes travel over that channel. The signaling server keeps temporary room and connection state for negotiation and access control until the signaling session expires or closes.',
+      'The signaling backend receives room codes, session membership, SDP offers and answers, ICE candidates, heartbeats and limited connection-failure reports. ICE metadata can contain network addresses. The normal file-transfer protocol sends file names, sizes and bytes through the WebRTC data channel instead of signaling.',
+      'Redis holds temporary room ownership, connection leases and rate-limit counters. IP addresses used for application limits are hashed before being stored in Redis; hashes are not a guarantee of anonymity.',
     ],
   },
   {
     icon: FiServer,
     gradient: 'from-indigo-500 to-violet-600',
-    title: 'What we do not store — everything important',
+    title: 'Server storage and operational logs',
     paragraphs: [
-      'PeerLink stores no files, ever. We have no database of transfers, no file names, no file metadata, no transfer logs tied to your identity. Room claims are temporary and expire; short-lived, hashed IP and room-code rate-limit counters help prevent abusive join attempts.',
-      'We do not use cookies to track you across sessions. We do not build user profiles. We have no analytics SDK that reports your behaviour back to us. Hosting infrastructure may record standard connection and request logs; the signaling application does not log file names, file content, invite codes or SDP/ICE message contents.',
+      'PeerLink has no cloud file store or account-based transfer history. Application metrics record aggregate events such as connection counts, room lifecycle, Redis errors and negotiation failures. The signaling application does not add file names, file contents, raw IP addresses, invite codes or SDP/ICE payloads to its operations logs or metric labels.',
+      'The hosting and networking providers may retain standard connection or request logs according to their policies. Temporary backend state expires or is released. PeerLink does not include a cross-site behavioral analytics SDK in the current application.',
     ],
   },
   {
     icon: FiLock,
     gradient: 'from-sky-500 to-blue-600',
-    title: 'How encryption protects your files',
+    title: 'Transport encryption and peer identity',
     paragraphs: [
-      'WebRTC mandates encryption at the protocol level — it is not optional and cannot be disabled. PeerLink transfers use WebRTC DTLS (Datagram Transport Layer Security), the same family of cryptography as HTTPS. DTLS provides:',
+      'WebRTC data channels use DTLS encryption to protect file data in transit. The exact negotiated version and cipher depend on the browsers. Production signaling requires WSS, which protects signaling traffic in transit to the signaling server.',
+      'Browsers verify the certificate fingerprints exchanged through signaling. PeerLink does not independently verify who owns the remote browser or authenticate its fingerprint through a separate trusted channel. A compromised signaling service or a shared invite could undermine the identity of the peer. Verify your intended recipient separately and keep the invite private.',
+      'Transfer size and checksum verification check that the received bytes match the sender-announced data. They do not establish the identity or trustworthiness of the sender, and are not a malware scan.',
     ],
-    bullets: [
-      "Forward secrecy — a new ephemeral key pair is negotiated for every session. Compromising one session's key reveals nothing about past or future sessions.",
-      'Peer transport authentication — browsers verify the negotiated certificate fingerprints. Because those fingerprints travel through signaling, PeerLink does not independently verify the identity of the person at the other end.',
-      'Integrity protection — the encrypted transport authenticates packets and rejects tampering.',
-      'Confidentiality — payload bytes are encrypted in transit using the negotiated DTLS cipher.',
-    ],
-    afterBullets: 'The production frontend requires secure WebSocket (WSS) signaling. Local development can use ws:// on localhost.',
   },
   {
     icon: FiShield,
     gradient: 'from-violet-500 to-indigo-600',
-    title: 'The signaling server — what it touches and when',
+    title: 'What the signaling server does',
     paragraphs: [
-      "PeerLink's backend is a Spring Boot WebSocket application deployed on Render. Its sole function is the WebRTC signaling handshake:",
+      'The Spring Boot backend on Render uses WebSockets to coordinate a room between one sender and one receiver. Room membership and access controls remain active while signaling is connected, including for heartbeats, eviction and reconnects.',
     ],
     steps: [
-      { step: '1', text: 'Sender registers a private room code over a WebSocket.' },
-      { step: '2', text: 'Receiver joins using the same code; the server checks room membership before relaying the offer.' },
-      { step: '3', text: 'Receiver sends an SDP answer and ICE candidates back through the server.' },
-      { step: '4', text: 'Sender receives them. The WebRTC connection is established. The server is done.' },
+      { step: '1', text: 'The sender registers a random invite code.' },
+      { step: '2', text: 'The receiver joins; the backend checks membership.' },
+      { step: '3', text: 'The browsers exchange connection descriptions and network candidates.' },
+      { step: '4', text: 'File data uses the negotiated WebRTC channel. Signaling stays available for connection management.' },
     ],
-    afterSteps: 'Signaling messages have strict size and format limits. No file content is present in the signaling exchange. Redis keeps temporary room claims and rate-limit counters, while signaling messages are relayed through Pub/Sub.',
+    afterSteps: 'Redis relays signaling messages through Pub/Sub. File contents are not part of those messages.',
   },
   {
     icon: FiTrash2,
     gradient: 'from-blue-600 to-cyan-500',
-    title: 'Local browser storage (OPFS)',
+    title: 'Local disk storage and memory',
     paragraphs: [
-      'On some browsers (notably Safari and Firefox), PeerLink uses the Origin Private File System (OPFS) as a temporary disk buffer during transfer. OPFS is a sandboxed directory managed by your browser — it is local to your own device and completely inaccessible to PeerLink\'s servers or any other website.',
-      'Files written to OPFS during transfer are immediately exported to your chosen save location when the transfer completes. PeerLink does not retain any handles to OPFS after the file is saved. Your browser will garbage-collect the temporary OPFS entry the next time it runs its storage cleanup, or you can clear it manually via your browser\'s site data settings.',
+      'When available, browser Origin Private File System (OPFS) stores temporary received bytes on your device. Local storage records the verified offset and checksum for resume. Browser quota, available disk space and permissions apply. Small downloads may instead be buffered in memory, with a default limit of 32 MiB and an explicit option up to 64 MiB if disk storage cannot open.',
+      'Failed or interrupted downloads may leave local partials so the same transfer can resume; checkpoints older than 24 hours are not resumed automatically. Explicit cancellation attempts to delete the active partial. After verification, PeerLink requests a native browser download or exports to a selected folder, and attempts to remove staging files. Cleanup can fail or be interrupted, so data may remain until you clear site storage. Clearing site storage removes saved partials; it does not delete files already exported to your device.',
     ],
   },
   {
     icon: FiAlertCircle,
     gradient: 'from-amber-500 to-orange-500',
-    title: 'STUN servers and your IP address',
+    title: 'STUN, optional TURN and network privacy',
     paragraphs: [
-      "To discover the best network path between two peers, WebRTC contacts STUN (Session Traversal Utilities for NAT) servers. PeerLink uses Google's public STUN servers (stun.l.google.com:19302). Your public IP address is shared with the STUN server during this lookup — this is a fundamental property of how NAT traversal works on the internet, not unique to PeerLink.",
-      'The result of the STUN lookup (your reflexive IP and port) is included in the ICE candidates sent through the signaling server. This means the receiving peer learns your public IP address as part of establishing the connection — equivalent to what happens in any WebRTC video call or online multiplayer game. If you require anonymity, consider using a VPN before initiating a transfer.',
+      'PeerLink uses public STUN servers to discover possible network paths. The servers, signaling service and connected peer may learn network address and connection information. A TURN relay, if configured, may carry encrypted WebRTC packets and observe traffic metadata. TURN is not provisioned by default, so some networks cannot establish a connection.',
+      'PeerLink is not an anonymity service. Network providers and hosting infrastructure may observe traffic metadata, and the receiver can keep or redistribute any file you send.',
     ],
   },
 ];
@@ -98,7 +93,7 @@ export default function PrivacyPage() {
           Privacy isn&apos;t a policy checkbox for us — it&apos;s a design constraint.
         </p>
         <p className="mt-2 text-blue-200/60 text-xs">
-          Last updated: September 2026
+          Last updated: December 2026
         </p>
       </div>
 
@@ -110,19 +105,19 @@ export default function PrivacyPage() {
               <FiShield className="w-6 h-6 text-emerald-600" />
             </div>
             <div>
-              <h2 className="text-lg font-black text-gray-900 mb-2">TL;DR — The three-sentence version</h2>
+              <h2 className="text-lg font-black text-gray-900 mb-2">Privacy at a glance</h2>
               <ul className="space-y-1.5 text-sm text-gray-700 leading-relaxed">
                 <li className="flex items-start gap-2">
                   <span className="text-emerald-500 font-bold mt-0.5">✓</span>
-                  <span>Your files travel directly between browsers over an encrypted WebRTC channel — they never pass through our servers.</span>
+                  <span>File payloads travel through encrypted WebRTC, not the normal signaling backend. A configured relay may carry encrypted traffic.</span>
                 </li>
                 <li className="flex items-start gap-2">
                   <span className="text-emerald-500 font-bold mt-0.5">✓</span>
-                  <span>We do not store files, file names, or any transfer metadata. The server handles temporary room codes, connection metadata and abuse prevention counters.</span>
+                  <span>The service keeps temporary room and connection metadata, abuse counters and aggregate operational metrics; local partials may remain on your device.</span>
                 </li>
                 <li className="flex items-start gap-2">
                   <span className="text-emerald-500 font-bold mt-0.5">✓</span>
-                  <span>All traffic is protected by DTLS 1.3 encryption — even if someone intercepted every packet, they could not read your files.</span>
+                  <span>Transport is encrypted, but peer identity is not independently verified. Keep invites private and verify your intended recipient.</span>
                 </li>
               </ul>
             </div>
@@ -137,17 +132,11 @@ export default function PrivacyPage() {
             <p className="text-blue-500 font-semibold text-xs tracking-widest uppercase mb-1">Architecture</p>
             <h2 className="text-lg font-black text-gray-900">See the difference at a glance</h2>
             <p className="text-gray-500 text-sm mt-1">
-              Cloud services route your files through their servers. PeerLink doesn&apos;t.
+              The normal signaling path exchanges connection metadata, not file bytes.
             </p>
           </div>
           <div className="px-4 pb-5 pt-3">
-            <Image
-              src="/images/Gemini_Generated_Image_wslbmkwslbmkwslb.webp"
-              alt="Comparison diagram: third-party cloud services upload then download your files through their servers, while PeerLink transfers directly between browsers with no server involvement"
-              width={900}
-              height={506}
-              className="w-full h-auto rounded-xl border border-blue-50"
-            />
+            <TransferPath />
           </div>
         </div>
       </div>
@@ -170,22 +159,7 @@ export default function PrivacyPage() {
                   <p key={j}>{p}</p>
                 ))}
 
-                {'bullets' in section && section.bullets && (
-                  <ul className="space-y-2 mt-2">
-                    {section.bullets.map((b, j) => (
-                      <li key={j} className="flex items-start gap-2.5">
-                        <span className="flex-shrink-0 w-1.5 h-1.5 rounded-full bg-blue-500 mt-2" />
-                        <span>{b}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-
-                {'afterBullets' in section && section.afterBullets && (
-                  <p>{section.afterBullets}</p>
-                )}
-
-                {'steps' in section && section.steps && (
+                {section.steps && (
                   <ol className="space-y-3 mt-2">
                     {section.steps.map((s, j) => (
                       <li key={j} className="flex items-start gap-3">
@@ -198,7 +172,7 @@ export default function PrivacyPage() {
                   </ol>
                 )}
 
-                {'afterSteps' in section && section.afterSteps && (
+                {section.afterSteps && (
                   <p>{section.afterSteps}</p>
                 )}
               </div>
@@ -210,7 +184,7 @@ export default function PrivacyPage() {
         <div className="bg-gradient-to-br from-blue-50 to-indigo-50 rounded-2xl border border-blue-100 p-6 sm:p-8 text-center">
           <h2 className="text-lg font-black text-gray-900 mb-2">Questions or concerns?</h2>
           <p className="text-sm text-gray-600 leading-relaxed mb-5">
-            If you believe PeerLink has handled your data incorrectly, or if you have questions about this policy, please open an issue on GitHub. We take every report seriously and will respond within 48 hours.
+            If you believe PeerLink has handled your data incorrectly, or if you have questions about this policy, please open an issue on GitHub. Do not include private invite codes or sensitive file information in a public issue.
           </p>
           <div className="flex flex-wrap gap-3 justify-center">
             <a

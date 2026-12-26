@@ -6,7 +6,7 @@ import {
 
 export const metadata: Metadata = {
   title: 'About PeerLink — The Story Behind the Build',
-  description: 'Learn how PeerLink came to be — a browser-native, zero-server file sharing tool born from the frustration of every other option being too slow, too complicated, or too invasive.',
+  description: 'Learn how PeerLink uses WebRTC and browser storage to share files without uploading them to a cloud file store.',
 };
 
 const TIMELINE = [
@@ -15,36 +15,36 @@ const TIMELINE = [
     phase: 'The Problem',
     title: 'Every option was broken',
     body:
-      'Trying to send a 2 GB video to a colleague on a different network, the options were grim: email had a 25 MB limit, Dropbox required an account and ate into storage quota, WeTransfer put it behind a pay wall above 2 GB, AirDrop only worked in the same room, and WhatsApp compressed everything. Every tool either uploaded the file to a stranger\'s server, made you create an account first, or quietly destroyed the quality of your work.',
+      'Sending a large video to a colleague can mean dealing with attachment limits, account requirements, cloud storage or compression. PeerLink was built as an alternative for sharing original files between devices.',
   },
   {
     icon: '💡',
     phase: 'The Insight',
     title: 'Browsers already had the technology',
     body:
-      'WebRTC — the same protocol that powers Google Meet, Zoom, and FaceTime — can create a direct, encrypted, peer-to-peer channel between any two browsers in the world. No plugins, no installs. If browsers can already stream live video at 30 fps across continents, why couldn\'t they stream a file directly without a middleman server touching it?',
+      'WebRTC gives compatible browsers encrypted data channels, which can connect directly when the network allows it. A signaling service helps the two browsers negotiate the connection; restrictive networks may need a relay.',
   },
   {
     icon: '🛠️',
     phase: 'The Build',
-    title: 'Engineering a zero-server pipeline',
+    title: 'Engineering a verified transfer pipeline',
     body:
-      'The challenge was making it feel seamless. WebRTC requires a brief signaling handshake to exchange connection metadata — PeerLink uses a lightweight Spring Boot WebSocket server for that one-time exchange, then the server steps out. Once two peers are connected, every byte travels directly between them over a DTLS 1.3 encrypted data channel. Files are streamed in 256 KB chunks directly to disk using the File System Access API, meaning even a 100 GB transfer uses less than a megabyte of RAM.',
+      'A Spring Boot signaling server exchanges connection metadata and maintains temporary rooms. WebRTC carries file data in 64 KiB chunks, waiting for the receiver to acknowledge each committed write. The receiver checks the size and checksum before saving. OPFS provides local disk staging where supported; limited memory downloads are available for smaller files.',
   },
   {
     icon: '🚀',
     phase: 'The Result',
     title: 'PeerLink — share without boundaries',
     body:
-      'The result is a tool where you can drag an entire folder onto one browser tab and receive it on another device anywhere in the world, with no account, no file size limit, no quality loss, and no company ever seeing what you\'re sharing. On the same LAN it saturates a gigabit network. Across the internet it is limited only by the weaker of the two connections.',
+      'Share multiple original files without creating an account or uploading them to cloud storage. Choose individual downloads, resume supported disk transfers after temporary interruptions, and verify the bytes before completion. Browser quotas, disk space and network latency still matter.',
   },
 ];
 
 const STATS = [
-  { value: '0', label: 'Bytes stored on our servers' },
-  { value: '∞', label: 'Maximum file size' },
-  { value: '256 KB', label: 'RAM used per chunk' },
-  { value: 'DTLS 1.3', label: 'Encryption standard' },
+  { value: '1-to-1', label: 'Peers per room' },
+  { value: '64 KiB', label: 'Chunk size' },
+  { value: '32 MiB', label: 'Default memory download limit' },
+  { value: 'DTLS', label: 'Encrypted transport' },
 ];
 
 export default function AboutPage() {
@@ -124,7 +124,7 @@ export default function AboutPage() {
               icon: FiLock,
               gradient: 'from-blue-500 to-indigo-600',
               title: 'Privacy First',
-              body: 'Your files are your business. We designed PeerLink so that it is architecturally impossible for us to see what you\'re sharing — because the data never passes through our infrastructure.',
+              body: 'The signaling backend does not handle file payloads in the normal transfer path. Browser transport is encrypted, but we do not independently verify peer identity. Keep your invite private.',
             },
             {
               icon: FiZap,
@@ -136,7 +136,7 @@ export default function AboutPage() {
               icon: FiCode,
               gradient: 'from-sky-500 to-blue-600',
               title: 'Open & Honest',
-              body: 'PeerLink is open-source. Every privacy claim we make is verifiable by anyone who reads the code. We don\'t ask you to trust us — we ask you to verify us.',
+              body: 'The source code is available on GitHub, including signaling and transfer logic. We explain the limits of the current design so you can make an informed choice.',
             },
           ].map(({ icon: Icon, gradient, title, body }) => (
             <div key={title} className="bg-white rounded-2xl p-6 border border-blue-100 shadow-sm hover:shadow-md transition-all duration-200 hover:-translate-y-0.5">

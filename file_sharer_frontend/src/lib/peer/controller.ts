@@ -1,0 +1,290 @@
+import { generateCode, isRoomCode } from '@/lib/roomCode';
+import { signalingFailure } from './errors';
+import { PeerStore, type Role } from './state';
+import { SignalingClient, type SignalMessage, NEGOTIATION_TIMEOUT_MS, RETRY_DELAYS_MS } from './signaling';
+import { TransferSession } from './transferSession';
+import { WebRtcPeer } from './webrtc';
+
+/** Coordinates independent signaling, peer, and file-transfer lifecycles. */
+export class PeerLinkController {
+  readonly store: PeerStore;
+  readonly transfer: TransferSession;
+  private readonly rtc: WebRtcPeer;
+  private signaling: SignalingClient | null = null;
+  private room: string;
+  private generation = 0;
+  private peerGeneration = 0;
+  private retryCount = 0;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private intentional = false;
+  private rotating = false;
+  private joinProblem: 'room_not_found' | 'room_full' | null = null;
+
+  constructor(private readonly role: Role, code?: string) {
+    this.room = code || '';
+    this.store = new PeerStore(code);
+    this.transfer = new TransferSession(role, this.store, {
+      opened: () => {
+        this.signaling?.clearDeadline();
+        this.retryCount = 0;
+        this.store.update({ isPeerConnected: true });
+        this.store.status('ready', 'Peer connected! Ready for transfer.');
+      },
+      closed: () => {
+        this.store.update({ isPeerConnected: false });
+        const generation = this.generation;
+        void this.transfer.detach(!this.intentional).then(() => {
+          if (generation === this.generation && this.role === 'receiver' && !this.intentional && !this.transfer.hasChannel)
+            this.scheduleRetry();
+        });
+        if (this.role === 'sender' && !this.intentional)
+          this.store.status('waiting', 'Receiver connection closed. Waiting for the receiver to reconnect.');
+      },
+      ended: () => this.remoteDeparture(),
+      cancelled: () => this.stopAutomaticTransfers(),
+      manualDownload: () => this.enableAutomaticTransfers(),
+    });
+    this.rtc = new WebRtcPeer({
+      candidate: candidate => { this.signaling?.send('ice-candidate', candidate); },
+      channel: channel => this.transfer.attach(channel),
+      failed: () => {
+        if (this.intentional) return;
+        this.signaling?.reportFailure();
+        this.transfer.closeChannel();
+        if (this.role === 'receiver') this.scheduleRetry();
+      },
+    });
+  }
+
+  private clearRetry() {
+    if (this.retryTimer !== null) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+  }
+
+  private enableAutomaticTransfers() {
+    this.intentional = false;
+    this.store.update({ autoDownloadAllowed: true });
+  }
+
+  private stopAutomaticTransfers() {
+    this.intentional = true;
+    this.clearRetry();
+    this.transfer.clearResume();
+    const state = this.store.getSnapshot();
+    this.store.update({ autoDownloadAllowed: false, cancelledTransferVersion: state.cancelledTransferVersion + 1 });
+  }
+
+  private scheduleRetry() {
+    if (this.intentional || this.retryTimer !== null || (this.role === 'receiver' && this.transfer.isOpen)) return;
+    if (this.retryCount >= RETRY_DELAYS_MS.length) {
+      if (this.transfer.isOpen) return; // a signaling outage does not stop an active direct transfer
+      const message = this.joinProblem === 'room_not_found'
+        ? 'Room not found. Ask the sender to keep the original tab open or share a new invite.'
+        : this.joinProblem === 'room_full'
+          ? 'Room is busy. Ask the sender to disconnect the other receiver, then retry.'
+          : 'Connection lost. Check both networks and retry this invite to resume saved disk downloads.';
+      this.store.status('error', message, true);
+      return;
+    }
+    const delay = RETRY_DELAYS_MS[this.retryCount++];
+    if (!this.transfer.isOpen)
+      this.store.status('reconnecting', 'Connection interrupted. Reconnecting; saved disk downloads may resume.');
+    const id = setTimeout(() => {
+      if (this.retryTimer !== id) return;
+      this.retryTimer = null;
+      if (!this.intentional) void this.connectRoom(this.room);
+    }, delay);
+    this.retryTimer = id;
+  }
+
+  connect = async (room: string) => {
+    if (!isRoomCode(room)) {
+      this.store.status('error', 'Invalid invite code. Ask the sender for a valid 10-character code.');
+      return;
+    }
+    this.retryCount = 0;
+    this.joinProblem = null;
+    this.enableAutomaticTransfers();
+    await this.connectRoom(room);
+  };
+
+  retryConnection = () => this.connect(this.room);
+
+  private async connectRoom(room: string) {
+    const previousRoom = this.room;
+    this.room = room;
+    this.rotating = false;
+    const generation = ++this.generation;
+    ++this.peerGeneration;
+    this.clearRetry();
+    this.signaling?.close();
+    this.signaling = null;
+    const preservePeer = this.role === 'sender' && previousRoom === room && this.transfer.isOpen;
+    if (!preservePeer) {
+      this.store.update({ isPeerConnected: false, code: this.role === 'receiver' ? room : null });
+      const cleanup = this.transfer.detach(previousRoom === room);
+      this.rtc.close();
+      if (this.role === 'receiver' && previousRoom !== room) this.transfer.clearManifest();
+      await cleanup;
+    }
+    if (generation !== this.generation || this.intentional) return;
+    if (!preservePeer) this.store.status('connecting', 'Connecting to signaling server…');
+
+    const current = () => this.signaling === client && this.generation === generation;
+    const client = new SignalingClient(room, this.role, {
+      message: async message => { if (current()) await this.handleSignal(client, message); },
+      error: () => {
+        if (current() && !this.intentional && !this.transfer.isOpen)
+          this.store.status('connecting', 'Signaling unavailable. Checking the connection…');
+      },
+      closed: (code, reason) => {
+        if (!current() || this.intentional) return;
+        if (code === 1008) {
+          if (!this.transfer.isOpen) this.store.status('error', signalingFailure(reason), true);
+          return;
+        }
+        this.scheduleRetry();
+      },
+      timeout: () => {
+        if (!current() || this.intentional || this.transfer.isOpen) return;
+        client.reportFailure();
+        client.fail('Negotiation timed out');
+      },
+      negotiationError: () => {
+        if (!current() || this.intentional) return;
+        client.reportFailure();
+        client.fail('Negotiation failed');
+      },
+    });
+    this.signaling = client;
+    try { client.open(); }
+    catch {
+      client.close();
+      if (current()) this.store.status('error', 'Could not open signaling. Check the network and retry the invite.', true);
+    }
+  }
+
+  private async handleSignal(client: SignalingClient, message: SignalMessage) {
+    const current = () => this.signaling === client && client.isOpen;
+    switch (message.type) {
+      case 'room_created':
+        client.clearDeadline();
+        this.store.update({ code: client.room });
+        if (!this.transfer.isOpen) this.store.status('waiting', 'Connected. Waiting for peer…');
+        break;
+      case 'room_joined':
+        this.store.update({ code: client.room });
+        this.joinProblem = null;
+        this.store.status('connecting', 'Room joined. Establishing encrypted connection…');
+        break;
+      case 'join': {
+        if (this.role !== 'sender' || this.rotating) return;
+        this.enableAutomaticTransfers();
+        client.resetFailureReport();
+        client.armDeadline(NEGOTIATION_TIMEOUT_MS);
+        const peerGeneration = ++this.peerGeneration;
+        this.store.update({ isPeerConnected: false });
+        await this.transfer.detach(false);
+        if (!current() || this.peerGeneration !== peerGeneration || this.intentional) return;
+        this.transfer.resetPeerProgress();
+        const offer = await this.rtc.offer();
+        if (offer && current() && this.peerGeneration === peerGeneration) client.send('offer', offer);
+        break;
+      }
+      case 'offer': {
+        if (this.role !== 'receiver') return;
+        client.armDeadline(NEGOTIATION_TIMEOUT_MS);
+        const answer = await this.rtc.answer(message.payload);
+        if (answer && current()) client.send('answer', answer);
+        break;
+      }
+      case 'answer': await this.rtc.acceptAnswer(message.payload); break;
+      case 'ice-candidate': await this.rtc.addCandidate(message.payload); break;
+      case 'kicked': this.remoteDeparture(); break;
+      case 'room_not_found':
+      case 'room_full':
+        this.joinProblem = message.type;
+        client.fail(message.type === 'room_not_found' ? 'Room unavailable' : 'Room full');
+        break;
+      case 'code_taken':
+        if (this.role === 'sender' && this.retryCount++ < RETRY_DELAYS_MS.length) void this.connectRoom(generateCode());
+        else {
+          this.stopAutomaticTransfers();
+          client.close();
+          this.store.status('error', 'Invite is no longer available. Create a new share room.');
+        }
+        break;
+    }
+  }
+
+  private remoteDeparture() {
+    this.stopAutomaticTransfers();
+    ++this.generation;
+    ++this.peerGeneration;
+    this.signaling?.close();
+    this.signaling = null;
+    this.store.update({ isPeerConnected: false });
+    this.transfer.clearManifest();
+    void this.transfer.detach(false);
+    this.rtc.close();
+    this.store.status('disconnected', 'Disconnected by sender.');
+  }
+
+  disconnect = () => {
+    this.stopAutomaticTransfers();
+    const generation = ++this.generation;
+    ++this.peerGeneration;
+    const signaling = this.signaling;
+    this.signaling = null;
+    this.store.update({ isPeerConnected: false, code: null });
+    this.store.status('disconnected', 'Sharing session closed.');
+    const notified = this.role === 'sender' ? this.transfer.announceEnd('disconnect') : undefined;
+    if (this.role === 'sender') signaling?.send('kick_receiver');
+    signaling?.clearDeadline();
+    void Promise.resolve(notified).finally(() => {
+      signaling?.close();
+      if (this.generation !== generation) return;
+      void this.transfer.detach(this.role === 'receiver');
+      this.rtc.close();
+      if (this.role === 'sender') {
+        this.transfer.clearSharedFiles();
+        this.transfer.resetPeerProgress();
+      }
+    });
+  };
+
+  disconnectPeer = (refresh = false) => {
+    if (this.role !== 'sender') return;
+    this.stopAutomaticTransfers();
+    this.rotating = refresh;
+    const peerGeneration = ++this.peerGeneration;
+    const generation = this.generation;
+    this.store.update({ isPeerConnected: false });
+    this.signaling?.clearDeadline();
+    const notified = this.transfer.announceEnd(refresh ? 'kick' : 'disconnect');
+    this.signaling?.send('kick_receiver');
+    void Promise.resolve(notified).finally(async () => {
+      if (generation !== this.generation || peerGeneration !== this.peerGeneration) return;
+      const cleanup = this.transfer.detach(false);
+      this.rtc.close();
+      await cleanup;
+      if (generation !== this.generation || peerGeneration !== this.peerGeneration) return;
+      this.transfer.resetPeerProgress();
+      if (refresh) void this.connect(generateCode());
+      else if (this.signaling?.isOpen) this.store.status('waiting', 'Receiver disconnected. Waiting for a new receiver.');
+      else this.store.status('error', 'Receiver disconnected. Signaling is offline; retry this invite to accept another receiver.', true);
+    });
+  };
+
+  /** Cleanup without waiting for a peer ack when the React owner goes away. Reusable after Strict Mode replay. */
+  dispose() {
+    ++this.generation;
+    ++this.peerGeneration;
+    this.stopAutomaticTransfers();
+    this.signaling?.close();
+    this.signaling = null;
+    this.store.update({ isPeerConnected: false });
+    void this.transfer.detach(true);
+    this.rtc.close();
+  }
+}

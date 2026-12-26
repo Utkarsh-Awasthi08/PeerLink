@@ -15,6 +15,7 @@ export default function config(phase: string): NextConfig {
   }
   return {
     reactStrictMode: true,
+    // Files travel over WebRTC, not through Next.js upload/download proxy routes.
     async headers() {
       return [{
         source: '/d/:code',

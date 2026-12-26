@@ -1,15 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import ts from 'typescript';
-import vm from 'node:vm';
-import {readFileSync} from 'node:fs';
+import {createLoader} from './helpers/load-ts.mjs';
 import * as protocol from '../src/lib/transfer/protocol.mjs';
 import * as policy from '../src/lib/transfer/storagePolicy.mjs';
 
-const source=readFileSync(new URL('../src/hooks/usePeerLink.ts',import.meta.url),'utf8');
-const js=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText;
 const flush=async()=>{for(let n=0;n<8;n++)await new Promise(setImmediate);};
-function harness(role='receiver'){
+function harness(role='receiver', storage={}){
  const slots=[];let cursor=0;let timerId=0;
  const timers=new Map(),sockets=[],peers=[],channels=[];
  const react={
@@ -19,6 +15,7 @@ function harness(role='receiver'){
   useCallback(callback,deps){const i=cursor++;
    if(!slots[i]||deps.some((d,n)=>d!==slots[i].deps[n]))slots[i]={callback,deps};return slots[i].callback;},
   useEffect(){cursor++;},
+  useSyncExternalStore(_subscribe,getSnapshot){cursor++;return getSnapshot();},
  };
  class WS{
   static OPEN=1;
@@ -53,15 +50,14 @@ function harness(role='receiver'){
   '@/lib/publicConfig':{signalingUrl:()=> 'wss://example.test/signaling'},
   '@/lib/transfer/protocol.mjs':protocol,
   '@/lib/transfer/storagePolicy.mjs':policy,
-  '@/lib/transfer/storage':{memorySink:()=>({offset:0,hash:protocol.ZERO,write:async()=>{},checkpoint:async()=>{},close:async()=>{},abort:async()=>{}})},
+  '@/lib/transfer/storage':{memorySink:()=>({offset:0,hash:protocol.ZERO,write:async()=>{},checkpoint:async()=>{},close:async()=>{},abort:async()=>{}}),...storage},
  };
- const context={exports:{},require:name=>{assert.ok(mocks[name],name);return mocks[name];},
-  process:{env:{}},crypto:globalThis.crypto,WebSocket:WS,RTCPeerConnection:PC,
+ const {load,context}=createLoader({WebSocket:WS,RTCPeerConnection:PC,
   navigator:{storage:{}},setTimeout:(fn,ms)=>{const id=++timerId;timers.set(id,{fn,ms});return id;},
   clearTimeout:id=>timers.delete(id),setInterval:()=>++timerId,clearInterval:()=>{},
-  Date,Set,Map,WeakMap,Promise,Error,Blob};
- vm.runInNewContext(js,context);
- const render=()=>{cursor=0;return context.exports.usePeerLink({role});};
+ },mocks);
+ const {usePeerLink}=load('@/hooks/usePeerLink');
+ const render=()=>{cursor=0;return usePeerLink({role});};
  let hook=render();
  return {
   render,context,timers,sockets,peers,channels,get hook(){return hook=render();},
@@ -199,5 +195,75 @@ test('data channel that never opens reports one bounded negotiation timeout',asy
   assert.equal(h.sockets[0].readyState,3);
   assert.equal(h.sockets[0].sent.filter(m=>m.type==='negotiation_failed').length,1);
   assert.ok([...h.timers.values()].some(t=>t.ms===1000));
+ }finally{await h.cleanup();}
+});
+test('manual retry starts a fresh attempt after the four automatic retries are exhausted',async()=>{
+ const h=harness();
+ try{
+  await h.hook.connect('aaaaaaaaaa');
+  for(const [attempt,delay] of [1000,2000,4000,8000].entries()){
+   h.sockets[attempt].close(1013,'Unavailable');await flush();
+   const retry=[...h.timers.values()].find(t=>t.ms===delay);
+   assert.ok(retry,`retry delay ${delay}`);
+   retry.fn();await flush();
+  }
+  h.sockets[4].close(1013,'Unavailable');await flush();
+  assert.equal(h.hook.statusKind,'error');
+  assert.equal(h.hook.canRetryConnection,true);
+  await h.hook.retryConnection();
+  assert.equal(h.sockets.length,6);
+  assert.equal(h.hook.statusKind,'connecting');
+  h.sockets[5].close(1013,'Unavailable');await flush();
+  assert.ok([...h.timers.values()].some(t=>t.ms===1000));
+ }finally{await h.cleanup();}
+});
+test('cancelling while opening disk storage aborts the late writer without requesting bytes',async()=>{
+ let release, opened=false;const aborted=[];
+ const disk=new Promise(resolve=>{release=resolve;});
+ const h=harness('receiver',{diskSink:()=>{opened=true;return disk;}});
+ h.context.navigator.storage={getDirectory(){},estimate:async()=>({quota:1048576})};
+ try{
+  const dc=await h.connected();
+  const id='a'.repeat(32);
+  dc.input({v:3,type:'manifest',files:[{id,index:0,name:'test.bin',size:8}]});await flush();
+  const request=h.hook.requestFile(0);await flush();
+  assert.equal(opened,true);
+  assert.equal(h.hook.statusKind,'preparing');
+  const cancelling=h.hook.cancelTransfer();await flush();
+  release({offset:0,hash:protocol.ZERO,write:async()=>{},checkpoint:async()=>{},close:async()=>{},abort:async preserve=>aborted.push(preserve)});
+  assert.equal(await request,false);await cancelling;await flush();
+  assert.deepEqual(aborted,[false]);
+  assert.equal(dc.sent.some(s=>JSON.parse(s).type==='request'),false);
+  assert.equal(h.hook.downloadingIndex,null);
+  assert.equal(h.hook.statusKind,'cancelled');
+  assert.equal(h.hook.isPeerConnected,true);
+ }finally{await h.cleanup();}
+});
+test('fatal excessive receive window ends the unusable channel with manual retry',async()=>{
+ const h=harness();
+ try{
+  const dc=await h.connected();
+  dc.onmessage({data:new ArrayBuffer(protocol.CHUNK+2049)});
+  await flush();
+  assert.equal(dc.readyState,'closed');
+  assert.equal(h.hook.statusKind,'error');
+  assert.equal(h.hook.canRetryConnection,true);
+  assert.equal(h.hook.isPeerConnected,false);
+  assert.equal([...h.timers.values()].some(t=>t.ms===1000),false);
+ }finally{await h.cleanup();}
+});
+test('starting a new share during the old departure handshake never publishes its manifest to the old peer',async()=>{
+ const h=harness('sender');
+ try{
+  await h.hook.connect('aaaaaaaaaa');h.sockets[0].open();h.sockets[0].message('room_created');
+  h.sockets[0].message('join');await flush();
+  const dc=h.channels[0];dc.open();
+  h.hook.disconnect();
+  const before=dc.sent.length;
+  assert.equal(h.hook.shareFiles([new File(['private'],'new-file.txt')]),true);
+  assert.equal(dc.sent.length,before);
+  await h.hook.connect('bbbbbbbbbb');await flush();
+  assert.equal(dc.readyState,'closed');
+  assert.equal(h.hook.manifest[0].name,'new-file.txt');
  }finally{await h.cleanup();}
 });

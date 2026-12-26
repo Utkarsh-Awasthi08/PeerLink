@@ -1,7 +1,9 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
-import Image from 'next/image';
+import TransferStatus from '@/components/TransferStatus';
+import ProgressBar from '@/components/ProgressBar';
+import TransferPath from '@/components/TransferPath';
 import FileUpload from '@/components/FileUpload';
 import FileDownload from '@/components/FileDownload';
 import InviteCode from '@/components/InviteCode';
@@ -25,7 +27,7 @@ const FEATURES = [
     icon: FiLayers,
     title: 'Multi-File & Folder Sharing',
     description:
-      'Drop any number of files or entire folder structures at once. Senders can add more files on the fly during an active session without reconnecting.',
+      'Select multiple files or a folder. Files are listed individually by name; duplicate names must be renamed and manifest limits apply.',
     gradient: 'from-blue-500 to-cyan-500',
     bg: 'bg-blue-50',
     border: 'border-blue-100',
@@ -43,9 +45,9 @@ const FEATURES = [
   },
   {
     icon: FiLock,
-    title: 'Native End-to-End Encryption',
+    title: 'Encrypted WebRTC Transport',
     description:
-      'Every byte is wrapped in WebRTC DTLS 1.3 encryption before leaving your device. File content never passes through any intermediate server — not even ours.',
+      'File data travels over an encrypted WebRTC channel. Keep invites private and verify the person you are sharing with; PeerLink does not independently authenticate peer identity.',
     gradient: 'from-violet-500 to-indigo-500',
     bg: 'bg-violet-50',
     border: 'border-violet-100',
@@ -53,9 +55,9 @@ const FEATURES = [
   },
   {
     icon: FiZap,
-    title: 'Unlimited Size — Zero RAM Usage',
+    title: 'Disk-Backed Downloads',
     description:
-      'Chunks stream directly to your hard drive via File System Access API or OPFS sandbox. Browser memory stays flat even for 100 GB transfers — no crashes.',
+      'Where supported, downloads are staged in browser disk storage in bounded chunks. Browser quotas, free disk space and memory limits still apply; small files can use RAM.',
     gradient: 'from-sky-500 to-blue-600',
     bg: 'bg-sky-50',
     border: 'border-sky-100',
@@ -65,7 +67,7 @@ const FEATURES = [
     icon: FiDownloadCloud,
     title: 'Pause, Resume & Cancel',
     description:
-      'Pause or cancel an active transfer at any time. Partial buffers are cleanly discarded and the queue advances automatically to the next file without reconnecting.',
+      'Pause sending or cancel a file transfer. Cancellation stops automatic downloads; explicitly choose a file to start again.',
     gradient: 'from-blue-600 to-violet-500',
     bg: 'bg-blue-50',
     border: 'border-blue-100',
@@ -75,7 +77,7 @@ const FEATURES = [
     icon: FiRefreshCw,
     title: 'Resilient Error Recovery',
     description:
-      'If a peer disconnects or an invalid code is entered, the app immediately detects the failure, shows a clear error, and redirects back to the lobby automatically.',
+      'Temporary network interruptions can resume verified disk checkpoints while the original sender tab and files remain available. Reconnection attempts are bounded.',
     gradient: 'from-cyan-500 to-indigo-500',
     bg: 'bg-cyan-50',
     border: 'border-cyan-100',
@@ -87,7 +89,6 @@ export default function Home() {
   // ── All state & hooks live in PeerLinkContext (never unmounts on navigation) ──
   const {
     sender,
-    receiver,
     selectedFiles,
     setSelectedFiles,
     isSharing,
@@ -131,15 +132,7 @@ export default function Home() {
 
   const handleDownload = (code: string) => { window.location.href = `/d/${code}`; };
 
-  const isSendingDone = sender.status.includes('sent successfully');
-  const isErr = (s: string) =>
-    s.toLowerCase().includes('disconnect') ||
-    s.toLowerCase().includes('error') ||
-    s.toLowerCase().includes('fail') ||
-    s.toLowerCase().includes('rejected') ||
-    s.toLowerCase().includes('unavailable') ||
-    s.toLowerCase().includes('capacity') ||
-    s.toLowerCase().includes('timed out');
+  const isSendingDone = sender.statusKind === 'complete';
 
   return (
     <div id="transfer" className="min-h-screen bg-[#eef2ff] font-sans">
@@ -149,16 +142,16 @@ export default function Home() {
         <div className="pointer-events-none absolute -top-20 -left-20 w-96 h-96 rounded-full bg-white/5 blur-3xl" />
         <div className="pointer-events-none absolute bottom-0 right-0 w-80 h-80 rounded-full bg-sky-300/10 blur-3xl" />
         <p className="text-blue-200 text-xs font-semibold tracking-widest uppercase mb-3">
-          Browser-to-Browser · Zero Servers
+          Browser-to-Browser File Sharing
         </p>
         <h1 className="text-5xl sm:text-6xl font-black tracking-tight text-white">
           PeerLink
         </h1>
         <p className="mt-4 text-blue-100/90 text-lg font-medium max-w-md mx-auto leading-relaxed">
-          Fully encrypted, peer-to-peer file sharing — straight from your browser.
+          Share files through an encrypted WebRTC channel — without uploading them to a cloud file store.
         </p>
         <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
-          {['🔒 DTLS E2E Encrypted', '⚡ Unlimited File Size', '📂 Folder Support'].map(b => (
+          {['🔒 Encrypted transport', '💾 Disk-backed downloads', '📂 Multiple files'].map(b => (
             <span key={b} className="px-4 py-1.5 rounded-full bg-white/10 border border-white/20 text-white text-sm font-medium">
               {b}
             </span>
@@ -176,7 +169,7 @@ export default function Home() {
                 className={`flex-1 px-5 py-4 font-semibold text-base transition-colors ${activeTab === tab
                   ? 'text-blue-600 border-b-2 border-blue-600 bg-blue-50/40'
                   : 'text-gray-400 hover:text-gray-700 hover:bg-gray-50/50'}`}
-                onClick={() => setActiveTab(tab)}>
+                onClick={() => setActiveTab(tab)} aria-pressed={activeTab === tab}>
                 {tab === 'upload' ? '📤 Share Files' : '📥 Receive Files'}
               </button>
             ))}
@@ -188,6 +181,7 @@ export default function Home() {
                 {!isSharing && (
                   <>
                     <FileUpload onFilesSelected={handleFilesSelected} disabled={false} />
+                    {sender.statusKind === 'error' && <TransferStatus kind={sender.statusKind} message={sender.status} />}
                     {selectedFiles.length > 0 && (
                       <div className="space-y-2">
                         <p className="text-xs font-semibold text-gray-400 uppercase tracking-wide">
@@ -205,7 +199,7 @@ export default function Home() {
                                 <p className="text-sm font-medium text-gray-700 truncate">{file.name}</p>
                                 <p className="text-xs text-gray-400">{formatBytes(file.size)}</p>
                               </div>
-                              <button id={`remove-file-${i}`} onClick={() => removeFile(i)}
+                              <button id={`remove-file-${i}`} onClick={() => removeFile(i)} aria-label={`Remove ${file.name}`}
                                 className="p-1 rounded-lg hover:bg-red-50 text-gray-400 hover:text-red-400 transition-colors">
                                 <FiX className="w-4 h-4" />
                               </button>
@@ -224,17 +218,8 @@ export default function Home() {
 
                 {isSharing && (
                   <div className="space-y-4">
-                    <div className={`flex items-center gap-2 text-sm font-medium px-4 py-2.5 rounded-xl border ${
-                      isErr(sender.status) ? 'bg-red-50 text-red-600 border-red-200'
-                      : isSendingDone ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                      : 'bg-blue-50 text-blue-700 border-blue-100'}`}>
-                      <span className={`inline-block w-2.5 h-2.5 rounded-full flex-shrink-0 ${
-                        isErr(sender.status) ? 'bg-red-500'
-                        : isSendingDone ? 'bg-emerald-500'
-                        : sender.isPaused ? 'bg-yellow-400'
-                        : 'bg-blue-500 animate-pulse'}`} />
-                      {sender.status}
-                    </div>
+                    <TransferStatus kind={sender.statusKind} message={sender.status}
+                      retry={sender.canRetryConnection ? sender.retryConnection : undefined} />
 
                     {Object.keys(sender.fileProgresses).length > 0 && (
                       <ul className="space-y-2">
@@ -252,20 +237,17 @@ export default function Home() {
                                 )}
                               </span>
                             </div>
-                            <div className="w-full bg-gray-200 rounded-full h-1.5">
-                              <div className={`h-1.5 rounded-full transition-all duration-300 ${
-                                sender.completedFiles.has(i) ? 'bg-emerald-500' :
-                                sender.queuedFiles.has(i) ? 'bg-amber-400' : 'bg-blue-500'}`}
-                                style={{ width: `${sender.fileProgresses[i] ?? 0}%` }} />
-                            </div>
+                            <ProgressBar progress={sender.fileProgresses[i] ?? 0} label={`Sending ${file.name}`}
+                              paused={sender.isPaused && !sender.completedFiles.has(i)} trackClass="h-1.5 bg-gray-200"
+                              barClass={sender.completedFiles.has(i) ? 'bg-emerald-500' : sender.queuedFiles.has(i) ? 'bg-amber-400' : 'bg-blue-500'} />
                           </li>
                         ))}
                       </ul>
                     )}
 
-                    <InviteCode port={sender.code} secondsRemaining={sender.roomTimeRemaining} />
+                    <InviteCode port={sender.code} />
 
-                    {sender.progress > 0 && !isSendingDone && sender.isStreaming && (
+                    {!isSendingDone && sender.isStreaming && (
                       <div className="flex gap-2 mt-4">
                         <button onClick={sender.isPaused ? sender.resume : sender.pause}
                           className={`flex-1 py-3 px-4 rounded-xl font-bold flex justify-center items-center gap-2 transition-all shadow-sm
@@ -328,10 +310,10 @@ export default function Home() {
           <div className="px-6 py-4 bg-blue-50/60 border-t border-blue-100 flex flex-col items-center gap-1 text-center">
             <div className="flex items-center gap-2 text-sm text-blue-900 font-medium">
               <FiShield className="w-4 h-4 text-emerald-600 flex-shrink-0" />
-              <span>End-to-end encrypted · Files never touch our servers</span>
+              <span>Encrypted WebRTC transport · Share invites only with people you trust</span>
             </div>
             <p className="text-xs text-blue-600/70 font-normal">
-              💡 <strong>Pro Tip:</strong> For maximum speeds, connect both devices to the same Wi-Fi / LAN.
+              💡 <strong>Pro Tip:</strong> The same local network may improve transfer speed.
             </p>
           </div>
         </div>
@@ -344,21 +326,14 @@ export default function Home() {
           <div className="px-6 pt-8 pb-2 text-center">
             <p className="text-blue-500 font-semibold text-xs tracking-widest uppercase mb-2">How it works</p>
             <h2 className="text-xl sm:text-2xl font-black text-gray-900 tracking-tight">
-              Direct transfer — no middleman
+              How PeerLink connects your devices
             </h2>
             <p className="mt-2 text-gray-500 text-sm max-w-md mx-auto leading-relaxed">
-              Unlike cloud services, PeerLink connects your devices directly. Your files never leave your network path.
+              The signaling backend connects browsers; it does not receive file payloads.
             </p>
           </div>
           <div className="px-4 pb-6 pt-4">
-            <Image
-              src="/images/Gemini_Generated_Image_wslbmkwslbmkwslb.webp"
-              alt="Diagram comparing third-party cloud file transfer (upload to server, then download) versus PeerLink's direct peer-to-peer transfer with unlimited speed and size"
-              width={900}
-              height={506}
-              className="w-full h-auto rounded-2xl"
-              priority
-            />
+            <TransferPath />
           </div>
         </div>
       </div>
@@ -371,7 +346,7 @@ export default function Home() {
             Everything you need. Nothing you don&apos;t.
           </h2>
           <p className="mt-3 text-gray-500 text-base sm:text-lg max-w-xl mx-auto leading-relaxed">
-            Built on WebRTC, designed for privacy. No accounts, no cloud storage, no limits.
+            Built on WebRTC, designed to avoid cloud file storage. Browser and network limits apply.
           </p>
         </div>
 
@@ -394,10 +369,10 @@ export default function Home() {
         {/* Trust strip */}
         <div className="mt-16 flex flex-wrap items-center justify-center gap-8 text-sm text-gray-400 font-medium">
           {[
-            { e: '🔒', l: 'WebRTC DTLS 1.3 Encryption' },
+            { e: '🔒', l: 'Encrypted WebRTC transport' },
             { e: '🌐', l: 'Open Source on GitHub' },
-            { e: '🚫', l: 'Zero Data Retention' },
-            { e: '⚡', l: 'LAN Gigabit Speeds' },
+            { e: '✓', l: 'Verified file integrity' },
+            { e: '💾', l: 'Disk-backed transfers' },
           ].map(item => (
             <div key={item.l} className="flex items-center gap-2">
               <span>{item.e}</span><span>{item.l}</span>

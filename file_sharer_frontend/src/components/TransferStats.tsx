@@ -1,9 +1,11 @@
 'use client';
 
 import { FiZap, FiClock } from 'react-icons/fi';
+import ProgressBar, { normalizedProgress } from './ProgressBar';
 
 interface TransferStatsProps {
   progress: number;
+  label: string;
   speedBytesPerSec: number;
   etaSeconds: number | null;
   isPaused?: boolean;
@@ -18,6 +20,7 @@ function formatSpeed(bps: number): string {
 }
 
 function formatEta(seconds: number): string {
+  seconds = Math.max(0, Math.ceil(seconds));
   if (seconds < 60) return `${seconds}s`;
   const m = Math.floor(seconds / 60);
   const s = seconds % 60;
@@ -26,6 +29,7 @@ function formatEta(seconds: number): string {
 
 export default function TransferStats({
   progress,
+  label,
   speedBytesPerSec,
   etaSeconds,
   isPaused = false,
@@ -37,25 +41,20 @@ export default function TransferStats({
 
   return (
     <div className="w-full">
-      {/* Progress bar */}
-      <div className={`w-full ${trackColor} rounded-full h-3 mb-2 overflow-hidden`}>
-        <div
-          className={`${barColor} h-3 rounded-full transition-all duration-300 ${
-            isPaused ? 'opacity-60' : ''
-          }`}
-          style={{ width: `${progress}%` }}
-        />
+      <div className="mb-2">
+        <ProgressBar progress={progress} label={label} paused={isPaused}
+          trackClass={`h-3 ${trackColor}`} barClass={barColor} />
       </div>
 
       {/* Stats row */}
       <div className="flex items-center justify-between text-xs text-gray-500">
-        <span className="font-semibold text-gray-700">{progress}%</span>
+        <span className="font-semibold text-gray-700">{normalizedProgress(progress)}%</span>
 
         <div className="flex items-center gap-3">
           {/* Transfer speed – always visible once transfer is active */}
           {(isTransferring || speedBytesPerSec > 0) && !isPaused && (
             <span className="flex items-center gap-1">
-              <FiZap className="w-3 h-3 text-yellow-500" />
+              <FiZap aria-hidden="true" className="w-3 h-3 text-yellow-500" />
               {formatSpeed(speedBytesPerSec)}
             </span>
           )}
@@ -63,7 +62,7 @@ export default function TransferStats({
           {/* ETA – always visible once transfer is active */}
           {(isTransferring || etaSeconds !== null) && !isPaused && (
             <span className="flex items-center gap-1">
-              <FiClock className="w-3 h-3 text-blue-400" />
+              <FiClock aria-hidden="true" className="w-3 h-3 text-blue-400" />
               {etaSeconds !== null ? `${formatEta(etaSeconds)} left` : '...'}
             </span>
           )}

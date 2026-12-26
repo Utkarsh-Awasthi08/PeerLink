@@ -25,7 +25,7 @@ export default function TransferMiniPlayer() {
 
   // Auto-hide the "all done" state after a few seconds
   const [doneVisible, setDoneVisible] = useState(false);
-  const allDone = sender.status.includes('sent successfully');
+  const allDone = sender.statusKind === 'complete' && selectedFiles.length > 0 && sender.completedFiles.size === selectedFiles.length;
 
   useEffect(() => {
     if (allDone) {
@@ -46,9 +46,7 @@ export default function TransferMiniPlayer() {
   if (allDone && !doneVisible) return null;
 
   // ── Derive pill state ────────────────────────────────────────────────────
-  const isErr = sender.status.toLowerCase().includes('disconnect') ||
-                sender.status.toLowerCase().includes('error') ||
-                sender.status.toLowerCase().includes('fail');
+  const isErr = sender.statusKind === 'error' || sender.statusKind === 'disconnected';
 
   const isStreaming     = sender.isStreaming;
   const isPaused        = sender.isPaused;
@@ -60,8 +58,8 @@ export default function TransferMiniPlayer() {
   // Overall progress across all files
   const totalProgress = (() => {
     const entries = Object.values(sender.fileProgresses);
-    if (entries.length === 0) return 0;
-    return Math.round(entries.reduce((a, p) => a + p, 0) / fileCount);
+    if (entries.length === 0 || fileCount === 0) return 0;
+    return Math.min(100, Math.round(entries.reduce((a, p) => a + p, 0) / fileCount));
   })();
 
   // ── Label & dot colour ───────────────────────────────────────────────────
@@ -70,7 +68,7 @@ export default function TransferMiniPlayer() {
   let dotColor: DotColor = 'green';
 
   if (isErr) {
-    label    = 'Connection lost';
+    label    = sender.status;
     dotColor = 'red';
   } else if (allDone) {
     label    = `All ${fileCount} file${fileCount > 1 ? 's' : ''} sent ✓`;
@@ -85,6 +83,9 @@ export default function TransferMiniPlayer() {
     const etaStr   = eta !== null ? ` · ${formatEta(eta)}` : ' · ...';
     label = `Transferring ${completedCount + 1}/${fileCount} · ${totalProgress}%${speedStr}${etaStr}`;
     dotColor = 'green';
+  } else if (sender.statusKind === 'cancelled' || sender.statusKind === 'reconnecting' || sender.statusKind === 'connecting') {
+    label = sender.status;
+    dotColor = 'yellow';
   } else if (sender.isPeerConnected) {
     label    = `Connected · ${fileCount} file${fileCount > 1 ? 's' : ''} ready`;
     dotColor = 'green';
@@ -102,8 +103,6 @@ export default function TransferMiniPlayer() {
 
   return (
     <div
-      role="status"
-      aria-live="polite"
       className="
         fixed bottom-5 right-5 z-50
         flex items-center gap-3
@@ -122,7 +121,9 @@ export default function TransferMiniPlayer() {
       />
 
       {/* Label */}
-      <span className="truncate flex-1 text-white/90">{label}</span>
+      <span aria-hidden="true" title={label} className="truncate flex-1 text-white/90">{label}</span>
+      <span role="status" aria-live="polite" aria-atomic="true" className="sr-only">{sender.status}</span>
+      {isStreaming && <span role="progressbar" aria-label="Overall transfer progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={totalProgress} className="sr-only" />}
 
       {/* Return button */}
       <button
@@ -143,6 +144,7 @@ export default function TransferMiniPlayer() {
       {sender.isPeerConnected && (
         <button
           id="mini-player-disconnect"
+          aria-label="Disconnect current receiver"
           onClick={handleDisconnectPeer}
           title="Disconnect this receiver. Your files stay staged."
           className="

@@ -9,44 +9,97 @@ Production backend: https://peerlink-backend-fl6p.onrender.com
 
 The receiver sees a validated manifest and chooses files individually or through a
 sequential download queue. Files have stable random transfer IDs for the sender tab's
-lifetime. The v3 data protocol acknowledges one 64 KiB chunk at a time after a successful
-disk write, flush and checkpoint. Sender completion requires the receiver's verified
+lifetime. The v3 data protocol allows one 64 KiB chunk in flight; the disk path acknowledges
+only after a successful write, flush and checkpoint (the RAM path acknowledges
+after buffering the bytes). Sender completion requires the receiver's verified
 completion acknowledgement.
 
 The sender announces the file size and a bounded-memory SHA-256 chain checksum before
-sending bytes. The receiver checks size, checksum and the staged bytes on disk before
+sending bytes. This is a versioned chain over chunks, not the conventional SHA-256
+file digest. The receiver checks size, checksum and the staged bytes on disk before
 exporting the result. EOF alone never signifies success.
 
 Disk downloads use a dedicated OPFS worker. The receiver can resume from a flushed,
 verified checkpoint after a network interruption or receiver reload, while the sender
 tab and staged source remain available. Cancel discards the active partial; temporary
-connection loss preserves it. A saved folder is used only after verification.
+connection loss preserves it. A selected folder is used only after verification; otherwise the verified staged
+file is handed to the browser download UI. The browser can still block the save.
+Folder uploads are flattened to individual files, and duplicate destination names
+within a manifest are rejected. A selected folder can overwrite an existing file
+with the same name: use an empty folder when in doubt.
 Browsers without OPFS support default to a 32 MiB RAM limit. If disk storage cannot
 open (for example in Safari Private Browsing), the receiver gets a clear error. For
 files up to 64 MiB, an explicit "Download this file in memory" action is available.
 It does not resume after interruption or reload. No OPFS error silently switches to RAM;
 larger files require working disk storage in a regular browser window.
 
+There is no guarantee of unlimited size, zero RAM usage or a particular transfer
+speed. Disk mode keeps application buffers bounded but needs adequate browser quota,
+disk space (potentially both staging and the final copy), and cooperation from the
+browser/OS. Background suspension, storage eviction, a sender reload or a new invite
+can prevent resumption. RAM mode holds the file in memory, plus browser overhead.
+
+## Current transfer and room limits
+
+These values describe the code, not benchmark results or capacity guarantees.
+
+| Setting | Current behavior |
+| --- | --- |
+| Transfer protocol | v3, one 64 KiB chunk awaiting ACK; no sender bufferedAmount watermarks |
+| Application receive queue | At most 192 KiB estimated queued data; individual inputs limited to 66 KiB estimated (text counts as two bytes per code unit) |
+| Manifest | Up to 2,000 entries and 30,000 serialized characters, whichever is reached first; names up to 180 code units before normalization |
+| Memory downloads | 32 MiB default when OPFS API is absent; explicit fallback up to 64 MiB for eligible storage-open errors |
+| Storage/ACK/idle deadlines | 30 seconds per bounded operation or receive inactivity, excluding sender pause; source hashing sends preparation updates about every 5 seconds |
+| Final verification/export | Outer receiver finalization and sender completion ACK each have a 30-second deadline; selected-folder pipe has a separate 120-second internal timeout, **not** a 120-second end-to-end guarantee |
+| Partial checkpoints | Eligible for resume for 24 hours; browser storage eviction may remove them earlier |
+| Signaling join / negotiation | 20 seconds / 30 seconds |
+| Reconnect attempts | Four retries, after 1, 2, 4, 8 seconds; manual retry resets the budget |
+| Signaling heartbeat / server idle | 30 seconds / 180 seconds of inactivity |
+| Redis connection / room lease TTL | 210 seconds / 900 seconds; refreshed by activity, not absolute session duration |
+| Intentional disconnect acknowledgment | Up to 1.5 seconds |
+
 See [TESTING.md](TESTING.md) for written tests, browser checks and limitations.
+
+## Frontend architecture
+
+The React hook is a thin adapter to a session controller. Modules under
+`file_sharer_frontend/src/lib/peer/` isolate responsibilities:
+
+| Module | Responsibility |
+| --- | --- |
+| `controller.ts` | Room lifecycle, reconnect policy and explicit disconnect |
+| `signaling.ts` | WebSocket messages, heartbeat and negotiation deadlines |
+| `webrtc.ts` | Peer connection, ICE candidates and data-channel negotiation |
+| `transferSession.ts` | File manifests, transfer lifecycle, progress, cancellation and resume |
+| `destination.ts`, `browserDownload.ts` | Destination selection, verified export and browser handoff |
+| `wakeLock.ts`, `state.ts`, `errors.ts` | Transfer resources, typed UI state and actionable failure messages |
+
+The wire protocol remains in `src/lib/transfer/protocol.mjs`, storage sinks in
+`src/lib/transfer/storage.ts`, and the disk I/O worker in `public/opfs-sync-writer.worker.js`.
+The Next.js configuration does not proxy upload/download requests: file bytes
+travel on the WebRTC data channel, not through the frontend or signaling server.
+The UI exposes polite status updates, assertive errors, labelled progress bars,
+keyboard-operable invite controls and explicit retry actions.
 
 ## Rooms and recovery
 
 Invite codes are 10 Crockford Base32 characters (50 bits of randomness); internal transfer IDs remain 128-bit hexadecimal values. Each WebSocket is bound to its room and role;
 only registered members can negotiate or evict the receiver. Redis uses atomic owner
 checks for claim release, renewal and eviction. Exact origin checks and signaling/
-join rate limits restrict abuse. File names, counts, sizes, IDs and destination collisions
+join rate limits restrict abuse. File names, counts, sizes, IDs and duplicate manifest destination names
 are checked before files are offered or written.
 
 A live signaling socket sends a heartbeat every 30 seconds. Each heartbeat renews only
-its own Redis lease (15-minute safety TTL). There is no absolute five-minute expiry:
+its own room claim (15-minute safety TTL) and connection lease (210-second TTL). There is no absolute five-minute expiry:
 the backend closes sockets after three minutes without activity. Closing a live sender
 releases its room; browser suspension can expire it. Network reconnection makes up to
 four attempts with 1, 2, 4 and 8-second delays. Lost Pub/Sub messages are recovered by a
 fresh bounded negotiation, not replayed blindly.
 
 Redis subscription startup runs independently of HTTP startup and retries every ten
-seconds. /live only checks HTTP liveness; /ready (also /health) checks a recent
-background Redis PING and the signaling subscription, and returns 503 while draining.
+seconds. /live only checks HTTP liveness; /ready (also /health) checks a background
+Redis PING (every 15 seconds, stale after 35 seconds) and the signaling subscription,
+and returns 503 while draining.
 Redis connect timeout defaults to thirty seconds and command timeout to ten;
 environment overrides are supported. Concurrent connection and signaling rate limits
 are shared across instances with Redis; additional local limits protect each process.
@@ -95,8 +148,9 @@ Public values are compiled into the frontend and need a rebuild after changes.
 Deploy frontend and backend together and refresh existing tabs. v3 file transfers are
 incompatible with earlier file-transfer clients. TURN configuration is unchanged.
 
-WebRTC encrypts the transport; the service does not independently verify the human
-identity of each peer. Invites are bearer secrets. The signaling backend handles
+WebRTC data channels use encrypted DTLS transport ([RFC 8831](https://www.rfc-editor.org/rfc/rfc8831));
+the service does not independently verify the human identity of each peer or provide
+a separate identity-verification/encryption layer above signaling. Invites are bearer secrets. The signaling backend handles
 connection metadata, not file content. Direct connection availability still depends
 on the networks involved and any configured TURN service.
 

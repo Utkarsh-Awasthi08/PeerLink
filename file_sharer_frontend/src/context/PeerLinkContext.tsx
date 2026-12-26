@@ -22,9 +22,8 @@ export type { ReceivedFile, FileManifestItem };
 type PeerLinkHookReturn = ReturnType<typeof usePeerLink>;
 
 interface PeerLinkContextValue {
-  // The two live hook instances — everything inside survives navigation
+  // The sender lives in the shared layout and survives navigation.
   sender: PeerLinkHookReturn;
-  receiver: PeerLinkHookReturn;
 
   // Page-local UI state that MUST survive navigation so the transfer card
   // is fully restored when the user returns to "/"
@@ -53,9 +52,8 @@ const PeerLinkContext = createContext<PeerLinkContextValue | null>(null);
 // ─── Provider ─────────────────────────────────────────────────────────────────
 
 export function PeerLinkProvider({ children }: { children: ReactNode }) {
-  // ── Both hook instances live here — never unmounted ──────────────────────
-  const sender   = usePeerLink({ role: 'sender' });
-  const receiver = usePeerLink({ role: 'receiver' });
+  // The receiver is owned by /d/[code]; do not allocate a duplicate idle receiver here.
+  const sender = usePeerLink({ role: 'sender' });
 
   // ── UI state that must survive navigation ────────────────────────────────
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
@@ -65,31 +63,7 @@ export function PeerLinkProvider({ children }: { children: ReactNode }) {
   // Keep a stable ref to sender so the beforeunload handler below doesn't
   // capture a stale closure over the very first render's sender object.
   const senderRef   = useRef(sender);
-  const receiverRef = useRef(receiver);
-  senderRef.current   = sender;
-  receiverRef.current = receiver;
-
-  // ── Auto-download: fires whenever receiver completes a file ──────────────
-  // Moved from page.tsx so it works even when the user is on /about, /faq, etc.
-  useEffect(() => {
-    if (!receiver.receivedFile) return;
-    const { blob, filename, handledByStream, cleanup } = receiver.receivedFile;
-
-    // Files handled by the streaming path (showSaveFilePicker / OPFS) already
-    // triggered their own save dialog — don't double-fire a createObjectURL link.
-    if (!handledByStream) {
-      const url  = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href     = url;
-      link.download = filename;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      setTimeout(() => {URL.revokeObjectURL(url);cleanup?.();}, 30000);
-    }
-
-    toast.success(`Downloaded "${filename}" ✅`);
-  }, [receiver.receivedFile]);
+  senderRef.current = sender;
 
   // ── Cleanup on browser tab close / refresh ───────────────────────────────
   // When the user actually closes the tab we do want to tear down connections
@@ -97,7 +71,6 @@ export function PeerLinkProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const onUnload = () => {
       senderRef.current.disconnect();
-      receiverRef.current.disconnect();
     };
     window.addEventListener('beforeunload', onUnload);
     return () => window.removeEventListener('beforeunload', onUnload);
@@ -111,7 +84,7 @@ export function PeerLinkProvider({ children }: { children: ReactNode }) {
       const uniqueFiles = files.filter(f => !existing.has(`${f.name}-${f.size}`));
       
       if (uniqueFiles.length > 0) {
-        toast.success(`${uniqueFiles.length} file(s) ready to upload!`);
+        toast.success(`${uniqueFiles.length} file(s) selected for sharing.`);
       }
       
       return [...prev, ...uniqueFiles];
@@ -120,9 +93,9 @@ export function PeerLinkProvider({ children }: { children: ReactNode }) {
 
   const handleShare = useCallback(() => {
     if (selectedFiles.length === 0) return;
+    if (!senderRef.current.shareFiles(selectedFiles)) return;
     setIsSharing(true);
-    senderRef.current.shareFiles(selectedFiles);
-    senderRef.current.connect(generateCode());
+    void senderRef.current.connect(generateCode());
   }, [selectedFiles]);
 
   const handleCancelShare = useCallback(() => {
@@ -132,19 +105,19 @@ export function PeerLinkProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const handleAddMoreFiles = useCallback((files: File[]) => {
-    if (files.length === 0) return;
-    setSelectedFiles(prev => {
-      const existing = new Set(prev.map(f => `${f.name}-${f.size}`));
-      const uniqueFiles = files.filter(f => !existing.has(`${f.name}-${f.size}`));
-      
-      if (uniqueFiles.length > 0) {
-        toast.success(`${uniqueFiles.length} additional file(s) added!`);
-      }
-      
-      return [...prev, ...uniqueFiles];
+    if (!files.length) return;
+    const existing = new Set(selectedFiles.map(f => `${f.name}-${f.size}`));
+    const unique = files.filter(f => {
+      const key = `${f.name}-${f.size}`;
+      if (existing.has(key)) return false;
+      existing.add(key);
+      return true;
     });
-    senderRef.current.addFiles(files);
-  }, []);
+    if (unique.length && senderRef.current.shareFiles([...selectedFiles, ...unique])) {
+      setSelectedFiles([...selectedFiles, ...unique]);
+      toast.success(`${unique.length} additional file(s) added.`);
+    }
+  }, [selectedFiles]);
 
   const handleDisconnectPeer = useCallback(() => {
     senderRef.current.disconnectPeer(false);
@@ -154,30 +127,11 @@ export function PeerLinkProvider({ children }: { children: ReactNode }) {
     senderRef.current.disconnectPeer(true);
   }, []);
 
-  // ── Auto-share when peer connects ────────────────────────────────────────
-  // Previously this was a useEffect watching sender.status inside Home().
-  // It must live here because Home() may be unmounted when the status changes.
-  const prevStatusRef = useRef('');
-  useEffect(() => {
-    const { status } = sender;
-    if (
-      status === 'Peer connected! Ready for transfer.' &&
-      prevStatusRef.current !== status &&
-      isSharing &&
-      selectedFiles.length > 0
-    ) {
-      toast.success('Peer connected! Waiting for receiver to request files...');
-      sender.shareFiles(selectedFiles);
-    }
-    prevStatusRef.current = status;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sender.status]);
 
   return (
     <PeerLinkContext.Provider
       value={{
         sender,
-        receiver,
         selectedFiles,
         setSelectedFiles,
         isSharing,
