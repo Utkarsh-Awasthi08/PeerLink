@@ -1,7 +1,7 @@
 // Local-only integration test using a real Chromium data channel and OPFS worker.
 // Usage: PEERLINK_BROWSER_MANUAL=1 node scripts/browser-transfer-smoke.mjs
 // Or: CHROME_BIN="/path/to/chrome" node scripts/browser-transfer-smoke.mjs
-// No signaling backend or external network is required.
+// Uses the application's WebRTC configuration and local in-memory signaling.
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { readFileSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
@@ -21,6 +21,7 @@ const jsFiles=new Map([
  ['/protocol.mjs','src/lib/transfer/protocol.mjs'],
  ['/storagePolicy.mjs','src/lib/transfer/storagePolicy.mjs'],
  ['/storage.js','src/lib/transfer/storage.ts'],
+ ['/webrtc.js','src/lib/peer/webrtc.ts'],
  ['/opfs-sync-writer.worker.js','public/opfs-sync-writer.worker.js'],
 ]);
 let resolve,reject;
@@ -28,25 +29,25 @@ const result=new Promise((res,rej)=>{resolve=res;reject=rej;});
 const page=String.raw`<!DOCTYPE html><meta charset="utf-8"><title>PeerLink local transfer smoke</title><pre id="status">Running actual WebRTC and OPFS transfer…</pre><script type="module">
 import {Transfer,CHUNK,WINDOW_BYTES} from './protocol.mjs';
 import {diskSink} from './storage.js';
+import {WebRtcPeer} from './webrtc.js';
 const assert=(value,message)=>{if(!value)throw Error(message);};
-const pc1=new RTCPeerConnection(),pc2=new RTCPeerConnection();
-let a,b,dc1,dc2;
-const completeIce=pc=>new Promise(resolve=>{
- if(pc.iceGatheringState==='complete')return resolve();
- const listener=()=>{if(pc.iceGatheringState==='complete'){pc.removeEventListener('icegatheringstatechange',listener);resolve();}};
- pc.addEventListener('icegatheringstatechange',listener);
-});
+let a,b,dc1,dc2,sender,receiver;
 const opened=dc=>dc.readyState==='open'?Promise.resolve():new Promise((res,rej)=>{
  dc.addEventListener('open',res,{once:true});dc.addEventListener('error',rej,{once:true});
 });
 try {
- const received=new Promise(resolve=>{pc2.ondatachannel=e=>resolve(e.channel);});
- dc1=pc1.createDataChannel('window-smoke',{ordered:true});
- await pc1.setLocalDescription(await pc1.createOffer());await completeIce(pc1);
- await pc2.setRemoteDescription(pc1.localDescription);
- await pc2.setLocalDescription(await pc2.createAnswer());await completeIce(pc2);
- await pc1.setRemoteDescription(pc2.localDescription);
- dc2=await received;await Promise.all([opened(dc1),opened(dc2)]);
+ let failNegotiation,receiveChannel;
+ const failure=new Promise((_,reject)=>{failNegotiation=reject;});
+ const received=new Promise(resolve=>{receiveChannel=resolve;});
+ const failed=()=>failNegotiation(Error('WebRTC negotiation failed'));
+ sender=new WebRtcPeer({candidate:c=>void receiver.addCandidate(c).catch(failNegotiation),channel:c=>{dc1=c;},failed});
+ receiver=new WebRtcPeer({candidate:c=>void sender.addCandidate(c).catch(failNegotiation),channel:receiveChannel,failed});
+ await Promise.race([failure,(async()=>{
+   const offer=await sender.offer();assert(offer,'Sender did not produce an offer');
+   const answer=await receiver.answer(offer);assert(answer,'Receiver did not produce an answer');
+   await sender.acceptAnswer(answer);
+   dc2=await received;await Promise.all([opened(dc1),opened(dc2)]);
+ })()]);
  dc1.binaryType=dc2.binaryType='arraybuffer';
  const size=4*1024*1024+17;
  const bytes=new Uint8Array(size);for(let i=0;i<size;i++)bytes[i]=i%251;
@@ -84,7 +85,7 @@ try {
  // Only the test's own randomly scoped localhost staging file is removed.
  const stage=await (await navigator.storage.getDirectory()).getDirectoryHandle('peerlink-transfers');
  await stage.removeEntry(file.id);
- const status={ok:true,size,peakOutstanding:peak,elapsedMs:Math.round(elapsed),maxMessageSize:pc1.sctp?.maxMessageSize,verified:saved};
+ const status={ok:true,size,peakOutstanding:peak,elapsedMs:Math.round(elapsed),verified:saved};
  document.getElementById('status').textContent=JSON.stringify(status,null,2);
  await fetch('/result',{method:'POST',body:JSON.stringify(status)});
 }catch(e){
@@ -92,7 +93,7 @@ try {
  document.getElementById('status').textContent=JSON.stringify(status,null,2);
  await fetch('/result',{method:'POST',body:JSON.stringify(status)});
 }finally{
- a?.close();b?.close();await b?.finishReceive(false).catch(()=>{});pc1.close();pc2.close();
+ a?.close();b?.close();await b?.finishReceive(false).catch(()=>{});sender?.close();receiver?.close();
 }
 </script>`;
 const server=createServer((req,res)=>{
@@ -105,6 +106,8 @@ const server=createServer((req,res)=>{
  if(req.method==='GET' && file){
   let code=readFileSync(path.join(root,file),'utf8');
   if(file.endsWith('.ts'))code=ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText;
+  // Emulate Next's injected public environment with no TURN service configured.
+  if(req.url==='/webrtc.js')code='const process = { env: {} };\n'+code;
   res.setHeader('Content-Type','text/javascript');res.end(code);return;
  }
  res.statusCode=404;res.end();

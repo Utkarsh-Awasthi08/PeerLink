@@ -381,3 +381,31 @@ and final export are separate. Results vary between runs.
 Real multi-device, cross-network, large-file and native browser download
 acceptance is still outstanding; local browser smoke tests do not establish
 production throughput or NAT reliability.
+
+## Connection regression after the P2 refactor
+
+The second default STUN URL must include the `stun:` scheme. Browsers validate
+all configured ICE server URLs when constructing an RTCPeerConnection, so a
+single malformed URL can prevent offer/answer creation before any v4 file data
+is sent. The reconnect test harness now checks the configured ICE URL schemes.
+
+The added regression tests verify sender offer and receiver answer creation,
+sender negotiation failure/timeout without deleting the room, stale ICE after
+an abandoned negotiation, stable confirmed invite codes during a stale Redis
+claim conflict, bounded recovery when the conflict persists, initial random
+code collisions and explicit kick-and-refresh behavior.
+
+The browser smoke script now imports the actual `WebRtcPeer` class rather than
+constructing separate unconfigured peers. On the development Mac, regular
+Safari successfully negotiated a data channel and verified a 4,194,321-byte
+disk-backed transfer with 1,048,576 peak unacknowledged bytes. This test relays
+signaling locally in the browser; it does not test the deployed Redis/backend
+or a real phone.
+
+After deploying the fix, refresh both devices, create a new share on the Mac,
+join using the 10-character code on the phone on the same Wi-Fi, and confirm
+the original invite remains visible and the file manifest appears. Download a
+small file, then a video. Briefly interrupt the receiver's network and retry
+the same invite; the sender must not silently rotate it. Explicitly choosing
+kick and refresh must still produce a new code. Repeat on separate networks
+if available; without TURN, some network pairs cannot establish a direct path.

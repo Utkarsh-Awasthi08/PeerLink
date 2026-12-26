@@ -1,6 +1,6 @@
 const ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun1.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
 ];
 if (process.env.NEXT_PUBLIC_TURN_URL) {
   ICE_SERVERS.push({
@@ -22,6 +22,8 @@ export class WebRtcPeer {
   private candidates: RTCIceCandidateInit[] = [];
 
   constructor(private readonly events: Events) {}
+
+  get hasPeer() { return this.peer !== null; }
 
   private create() {
     const previous = this.peer;

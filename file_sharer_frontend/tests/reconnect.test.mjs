@@ -5,7 +5,7 @@ import * as protocol from '../src/lib/transfer/protocol.mjs';
 import * as policy from '../src/lib/transfer/storagePolicy.mjs';
 
 const flush=async()=>{for(let n=0;n<8;n++)await new Promise(setImmediate);};
-function harness(role='receiver', storage={}){
+function harness(role='receiver', storage={}, options={}){
  const slots=[];let cursor=0;let timerId=0;
  const timers=new Map(),sockets=[],peers=[],channels=[];
  const react={
@@ -24,7 +24,7 @@ function harness(role='receiver', storage={}){
   send(s){this.sent.push(JSON.parse(s));}
   close(code=1000,reason=''){if(this.readyState===3)return;this.readyState=3;this.onclose?.({code,reason});}
   open(){this.readyState=1;this.onopen?.();}
-  message(type,payload){this.onmessage?.({data:JSON.stringify({type,code:'aaaaaaaaaa',payload})});}
+  message(type,payload){this.onmessage?.({data:JSON.stringify({type,code:this.sent.find(m=>m.type==='join')?.code,payload})});}
  }
  class DC {
   readyState='connecting';sent=[];
@@ -35,12 +35,18 @@ function harness(role='receiver', storage={}){
   input(message){this.onmessage?.({data:typeof message==='object'?JSON.stringify(message):message});}
  }
  class PC{
-  constructor(){peers.push(this);}
+  candidates=[];
+  constructor(config){
+   // Browsers reject an ICE server URL without a stun:, stuns:, turn: or turns: scheme.
+   for(const {urls} of config.iceServers)for(const url of [urls].flat())
+    if(!/^(stun|stuns|turn|turns):[^:]+/i.test(url))throw new DOMException('Invalid ICE server URL','SyntaxError');
+   this.config=config;peers.push(this);
+  }
   async setRemoteDescription(d){this.remoteDescription=d;}
   async setLocalDescription(){}
   async createAnswer(){return {type:'answer',sdp:'test'};}
-  async createOffer(){return {type:'offer',sdp:'test'};}
-  async addIceCandidate(){}
+  async createOffer(){if(options.offerError)throw Error('Offer creation failed');return {type:'offer',sdp:'test'};}
+  async addIceCandidate(candidate){this.candidates.push(candidate);}
   createDataChannel(){return new DC();}
   close(){this.closed=true;}
  }
@@ -195,6 +201,107 @@ test('data channel that never opens reports one bounded negotiation timeout',asy
   assert.equal(h.sockets[0].readyState,3);
   assert.equal(h.sockets[0].sent.filter(m=>m.type==='negotiation_failed').length,1);
   assert.ok([...h.timers.values()].some(t=>t.ms===1000));
+ }finally{await h.cleanup();}
+});
+test('ICE configuration is valid on both sender offer and receiver answer',async()=>{
+ const sender=harness('sender'),receiver=harness();
+ try{
+  await sender.hook.connect('aaaaaaaaaa');sender.sockets[0].open();
+  sender.sockets[0].message('room_created');sender.sockets[0].message('join');await flush();
+  const offer=sender.sockets[0].sent.find(m=>m.type==='offer');assert.ok(offer);
+  await receiver.hook.connect('aaaaaaaaaa');receiver.sockets[0].open();
+  receiver.sockets[0].message('room_joined');receiver.sockets[0].message('offer',offer.payload);await flush();
+  const answer=receiver.sockets[0].sent.find(m=>m.type==='answer');assert.ok(answer);
+  sender.sockets[0].message('answer',answer.payload);await flush();
+  assert.equal(sender.peers[0].remoteDescription.type,answer.payload.type);
+  assert.equal(sender.peers[0].remoteDescription.sdp,answer.payload.sdp);
+  assert.equal(sender.peers[0].config.iceServers.length,2);
+  assert.equal(receiver.peers[0].config.iceServers.length,2);
+ }finally{await sender.cleanup();await receiver.cleanup();}
+});
+test('a sender negotiation error preserves the existing invite and signaling connection',async()=>{
+ const h=harness('sender',{}, {offerError:true});
+ try{
+  await h.hook.connect('aaaaaaaaaa');h.sockets[0].open();
+  h.sockets[0].message('room_created');h.sockets[0].message('join');await flush();
+  assert.equal(h.sockets[0].readyState,1);
+  assert.equal(h.hook.code,'aaaaaaaaaa');
+  assert.equal(h.hook.statusKind,'waiting');
+  assert.equal(h.sockets[0].sent.filter(m=>m.type==='negotiation_failed').length,1);
+  assert.equal(h.channels[0].readyState,'closed');
+  assert.equal(h.timers.size,0);
+ }finally{await h.cleanup();}
+});
+test('a sender negotiation timeout keeps the room available for a new receiver attempt',async()=>{
+ const h=harness('sender');
+ try{
+  await h.hook.connect('aaaaaaaaaa');h.sockets[0].open();
+  h.sockets[0].message('room_created');h.sockets[0].message('join');await flush();
+  const deadline=[...h.timers.values()].find(t=>t.ms===30000);assert.ok(deadline);
+  deadline.fn();await flush();
+  assert.equal(h.hook.code,'aaaaaaaaaa');assert.equal(h.sockets[0].readyState,1);
+  assert.equal(h.channels[0].readyState,'closed');
+  // A late candidate from the failed negotiation must not poison the new peer.
+  h.sockets[0].message('ice-candidate',{candidate:'old candidate'});await flush();
+  h.sockets[0].message('join');await flush();
+  h.sockets[0].message('answer',{type:'answer',sdp:'test'});await flush();
+  assert.equal(h.peers[1].candidates.length,0);
+  h.channels[1].open();await flush();
+  assert.equal(h.hook.isPeerConnected,true);assert.equal(h.sockets.length,1);
+  assert.equal(h.hook.code,'aaaaaaaaaa');
+ }finally{await h.cleanup();}
+});
+test('a stale Redis sender claim retries the confirmed invite instead of issuing a new code',async()=>{
+ const h=harness('sender');
+ try{
+  await h.hook.connect('aaaaaaaaaa');h.sockets[0].open();h.sockets[0].message('room_created');await flush();
+  h.sockets[0].close(1013,'Unavailable');await flush();
+  [...h.timers.values()].find(t=>t.ms===1000).fn();await flush();
+  h.sockets[1].open();h.sockets[1].message('code_taken');await flush();
+  assert.equal(h.hook.code,'aaaaaaaaaa');assert.equal(h.sockets.length,2);
+  const retry=[...h.timers.values()].find(t=>t.ms===2000);assert.ok(retry);
+  retry.fn();await flush();h.sockets[2].open();
+  assert.equal(h.sockets[2].sent[0].code,'aaaaaaaaaa');
+  h.sockets[2].message('room_created');await flush();
+  assert.equal(h.hook.statusKind,'waiting');assert.equal(h.hook.code,'aaaaaaaaaa');
+ }finally{await h.cleanup();}
+});
+test('an initial unconfirmed code collision can still generate a fresh invite',async()=>{
+ const h=harness('sender');
+ try{
+  await h.hook.connect('aaaaaaaaaa');h.sockets[0].open();h.sockets[0].message('code_taken');await flush();
+  assert.equal(h.hook.code,null);assert.equal(h.sockets.length,2);
+  h.sockets[1].open();assert.equal(h.sockets[1].sent[0].code,'bbbbbbbbbb');
+  h.sockets[1].message('room_created');await flush();assert.equal(h.hook.code,'bbbbbbbbbb');
+ }finally{await h.cleanup();}
+});
+test('persistent claim conflict stops after bounded retries without rotating a confirmed invite',async()=>{
+ const h=harness('sender');
+ try{
+  await h.hook.connect('aaaaaaaaaa');h.sockets[0].open();h.sockets[0].message('room_created');await flush();
+  h.sockets[0].close(1013,'Unavailable');await flush();
+  for(const [attempt,delay] of [1000,2000,4000,8000].entries()){
+   const retry=[...h.timers.values()].find(t=>t.ms===delay);assert.ok(retry);
+   retry.fn();await flush();h.sockets[attempt+1].open();
+   assert.equal(h.sockets[attempt+1].sent[0].code,'aaaaaaaaaa');
+   h.sockets[attempt+1].message('code_taken');await flush();
+  }
+  assert.equal(h.sockets.length,5);assert.equal(h.hook.code,'aaaaaaaaaa');
+  assert.equal(h.hook.statusKind,'error');assert.equal(h.hook.canRetryConnection,true);
+ }finally{await h.cleanup();}
+});
+test('explicit kick and refresh still replaces the invite after the peer acknowledges departure',async()=>{
+ const h=harness('sender');
+ try{
+  await h.hook.connect('aaaaaaaaaa');h.sockets[0].open();h.sockets[0].message('room_created');
+  h.sockets[0].message('join');await flush();const dc=h.channels[0];dc.open();
+  h.hook.disconnectPeer(true);
+  const ending=dc.sent.map(s=>JSON.parse(s)).find(m=>m.type==='session_end');
+  assert.equal(ending.reason,'kick');
+  dc.input({v:protocol.VERSION,type:'session_end_ack',token:ending.token});await flush();
+  h.sockets[1].open();assert.equal(h.sockets[1].sent[0].code,'bbbbbbbbbb');
+  h.sockets[1].message('room_created');await flush();
+  assert.equal(h.hook.code,'bbbbbbbbbb');assert.equal(h.sockets[0].readyState,3);
  }finally{await h.cleanup();}
 });
 test('manual retry starts a fresh attempt after the four automatic retries are exhausted',async()=>{

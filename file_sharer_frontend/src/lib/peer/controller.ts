@@ -12,6 +12,7 @@ export class PeerLinkController {
   private readonly rtc: WebRtcPeer;
   private signaling: SignalingClient | null = null;
   private room: string;
+  private confirmedRoom: string | null = null;
   private generation = 0;
   private peerGeneration = 0;
   private retryCount = 0;
@@ -82,7 +83,9 @@ export class PeerLinkController {
         ? 'Room not found. Ask the sender to keep the original tab open or share a new invite.'
         : this.joinProblem === 'room_full'
           ? 'Room is busy. Ask the sender to disconnect the other receiver, then retry.'
-          : 'Connection lost. Check both networks and retry this invite to resume saved disk downloads.';
+          : this.role === 'sender' && this.confirmedRoom === this.room
+            ? 'Could not restore signaling for this invite. Keep this tab open and retry the same invite.'
+            : 'Connection lost. Check both networks and retry this invite to resume saved disk downloads.';
       this.store.status('error', message, true);
       return;
     }
@@ -112,6 +115,7 @@ export class PeerLinkController {
 
   private async connectRoom(room: string) {
     const previousRoom = this.room;
+    if (previousRoom !== room) this.confirmedRoom = null;
     this.room = room;
     this.rotating = false;
     const generation = ++this.generation;
@@ -121,7 +125,7 @@ export class PeerLinkController {
     this.signaling = null;
     const preservePeer = this.role === 'sender' && previousRoom === room && this.transfer.isOpen;
     if (!preservePeer) {
-      this.store.update({ isPeerConnected: false, code: this.role === 'receiver' ? room : null });
+      this.store.update({ isPeerConnected: false, code: this.role === 'receiver' || this.confirmedRoom === room ? room : null });
       const cleanup = this.transfer.detach(previousRoom === room);
       this.rtc.close();
       if (this.role === 'receiver' && previousRoom !== room) this.transfer.clearManifest();
@@ -147,13 +151,11 @@ export class PeerLinkController {
       },
       timeout: () => {
         if (!current() || this.intentional || this.transfer.isOpen) return;
-        client.reportFailure();
-        client.fail('Negotiation timed out');
+        this.negotiationFailed(client, 'Negotiation timed out');
       },
       negotiationError: () => {
-        if (!current() || this.intentional) return;
-        client.reportFailure();
-        client.fail('Negotiation failed');
+        if (!current() || this.intentional || this.transfer.isOpen) return;
+        this.negotiationFailed(client, 'Negotiation failed');
       },
     });
     this.signaling = client;
@@ -164,17 +166,36 @@ export class PeerLinkController {
     }
   }
 
+  private negotiationFailed(client: SignalingClient, reason: string) {
+    client.reportFailure();
+    if (this.role === 'sender' && client.joined && client.isOpen) {
+      // A failed peer negotiation is not a signaling outage. Keep the room claim
+      // alive so the receiver can retry the same invite on its own deadline.
+      client.clearDeadline();
+      ++this.peerGeneration;
+      void this.transfer.detach(false);
+      this.rtc.close();
+      this.store.update({ isPeerConnected: false });
+      this.store.status('waiting', 'Could not connect to receiver. Waiting for the receiver to retry this invite.');
+    } else {
+      client.fail(reason);
+    }
+  }
+
   private async handleSignal(client: SignalingClient, message: SignalMessage) {
     const current = () => this.signaling === client && client.isOpen;
     switch (message.type) {
       case 'room_created':
         client.clearDeadline();
+        this.confirmedRoom = client.room;
+        this.retryCount = 0;
         this.store.update({ code: client.room });
         if (!this.transfer.isOpen) this.store.status('waiting', 'Connected. Waiting for peer…');
         break;
       case 'room_joined':
         this.store.update({ code: client.room });
         this.joinProblem = null;
+        client.armDeadline(NEGOTIATION_TIMEOUT_MS);
         this.store.status('connecting', 'Room joined. Establishing encrypted connection…');
         break;
       case 'join': {
@@ -184,6 +205,7 @@ export class PeerLinkController {
         client.armDeadline(NEGOTIATION_TIMEOUT_MS);
         const peerGeneration = ++this.peerGeneration;
         this.store.update({ isPeerConnected: false });
+        this.store.status('connecting', 'Receiver joined. Establishing encrypted connection…');
         await this.transfer.detach(false);
         if (!current() || this.peerGeneration !== peerGeneration || this.intentional) return;
         this.transfer.resetPeerProgress();
@@ -199,7 +221,11 @@ export class PeerLinkController {
         break;
       }
       case 'answer': await this.rtc.acceptAnswer(message.payload); break;
-      case 'ice-candidate': await this.rtc.addCandidate(message.payload); break;
+      case 'ice-candidate':
+        // Only a receiver can legitimately receive ICE before creating a peer
+        // (the sender may trickle candidates before the offer arrives).
+        if (this.role === 'receiver' || this.rtc.hasPeer) await this.rtc.addCandidate(message.payload);
+        break;
       case 'kicked': this.remoteDeparture(); break;
       case 'room_not_found':
       case 'room_full':
@@ -207,7 +233,11 @@ export class PeerLinkController {
         client.fail(message.type === 'room_not_found' ? 'Room unavailable' : 'Room full');
         break;
       case 'code_taken':
-        if (this.role === 'sender' && this.retryCount++ < RETRY_DELAYS_MS.length) void this.connectRoom(generateCode());
+        if (this.role === 'sender' && this.confirmedRoom === client.room) {
+          // Old WebSocket cleanup can race a replacement claim. Once displayed,
+          // keep the invite stable and use the bounded signaling retry path.
+          client.fail('Room claim still busy');
+        } else if (this.role === 'sender' && this.retryCount++ < RETRY_DELAYS_MS.length) void this.connectRoom(generateCode());
         else {
           this.stopAutomaticTransfers();
           client.close();
@@ -232,6 +262,7 @@ export class PeerLinkController {
 
   disconnect = () => {
     this.stopAutomaticTransfers();
+    this.confirmedRoom = null;
     const generation = ++this.generation;
     ++this.peerGeneration;
     const signaling = this.signaling;
@@ -281,6 +312,7 @@ export class PeerLinkController {
     ++this.generation;
     ++this.peerGeneration;
     this.stopAutomaticTransfers();
+    this.confirmedRoom = null;
     this.signaling?.close();
     this.signaling = null;
     this.store.update({ isPeerConnected: false });
