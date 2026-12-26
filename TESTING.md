@@ -12,7 +12,7 @@ failing storage. Separate tests run the actual OPFS worker code with simulated d
 1. Compare the SHA-256 chain against Node crypto, including an empty file.
 2. Reject path traversal, reserved filenames, negative sizes, duplicate indices/IDs and names.
 3. Complete a file only after all committed writes and checksum verification.
-4. Delay a disk write: sender sends at most one chunk and gets no early ACK.
+4. Delay a disk write: sender fills at most the advertised window and gets no early ACK (v3 originally allowed only one chunk).
 5. Flip a byte: checksum failure prevents successful completion.
 6. Deliver EOF before the declared size: reject and discard the partial.
 7. Resume at a saved chunk boundary: validate the prefix and send only the remainder.
@@ -55,8 +55,9 @@ No live browser or real Redis integration result is claimed by the automated tes
 
 ## Explicit limits and tradeoffs
 
-The first v3 protocol uses one 64 KiB chunk in flight. This prioritizes bounded storage
-and correctness; high-latency links may be slower than the former 8 MiB pipeline.
+The earlier v3 protocol used one 64 KiB chunk in flight. The v4 protocol allows
+up to 16 chunks (1 MiB) awaiting acknowledgement while preserving bounded storage;
+see the v4 tests and benchmark procedure below.
 The checksum is a versioned SHA-256 chain over fixed 64 KiB chunks, not the conventional
 SHA-256 digest printed by shasum. It checks bytes against the sender's source; it is not
 an independent authenticity check of a malicious sender.
@@ -274,3 +275,109 @@ APIs and assistive technology. Before a public rollout:
 - No backend code, wire-format version, TURN configuration, deployment settings
   or Redis credentials were changed. Real Safari/Chrome/device transfers,
   assistive-technology acceptance and production deployment remain unverified.
+
+## v4 transfer throughput: bounded sliding window
+
+The receiver advertises a window of 1–16 fixed 64 KiB chunks (default 16,
+1 MiB). Acknowledgements represent committed bytes and release credit one
+chunk at a time. The receive queue has independent binary byte/frame and
+control byte/frame bounds. The checksum chain and persisted offsets are
+unchanged. v3 and v4 cannot transfer between one another; refresh both tabs.
+
+### Automated and local browser verification
+
+From `file_sharer_frontend`:
+
+```bash
+npm test
+npx tsc --noEmit
+node scripts/benchmark-transfer.mjs
+PEERLINK_BROWSER_MANUAL=1 node scripts/browser-transfer-smoke.mjs
+```
+
+For the last command open the printed localhost URL in a regular browser.
+Run the command again for each browser. It connects two local peers over a real, ordered WebRTC
+data channel, writes a generated 4 MiB + 17-byte file
+through the actual OPFS worker, independently checks the saved SHA-256,
+checks observed outstanding bytes, and removes the generated staging file
+on success. It does not require an external signaling server, Redis or TURN.
+An optional automated Chromium launch is available with
+`CHROME_BIN="/path/to/chrome" node scripts/browser-transfer-smoke.mjs`.
+
+Regression cases include:
+
+- A stalled write or checkpoint fills at most the advertised window; no ACK
+  is sent until the checkpoint commits. One committed chunk frees one slot.
+- A smaller advertised window works, invalid window values are rejected, and
+  a seventeenth queued 64 KiB frame or excessive tiny control frames close
+  the protocol.
+- Invalid ACKs and premature completion cannot free credit or report success.
+- With no ACK, the sender exits on its deadline without emitting EOF.
+- Cancel from either side while the window is full; queued bytes are discarded
+  before a new request on the same channel. A missing cancel confirmation
+  closes the channel instead of allowing a contaminated next transfer.
+- Pause drains only already-sent bytes, resume continues, and interruption
+  with several outstanding chunks resumes at the last verified checkpoint.
+- Empty files, partial final chunks, disk errors, integrity failures, and
+  rejection of the previous protocol version.
+
+Results on the development Mac: **62 automated frontend tests passed** (49
+previous tests, 13 additional tests and an updated slow-receiver test).
+TypeScript and production frontend build passed. Real local browser smoke:
+
+| Browser | File bytes | Peak unacknowledged bytes | Result |
+| --- | ---: | ---: | --- |
+| Chrome (regular window) | 4,194,321 | 1,048,576 | SHA-256 verified; 485 ms |
+| Safari (regular window) | 4,194,321 | 1,048,576 | SHA-256 verified; 511 ms |
+
+These browser timings include local simulated write delay and are smoke test
+results, not comparative browser speed benchmarks. A direct headless Chromium
+launch exited before reporting a result in the tool environment; the regular browser tests passed.
+
+The synthetic benchmark runs the same v4 code with a one-chunk versus 16-chunk
+advertised window, a 4 MiB generated file, 2 ms simulated per-chunk disk work
+and fixed ordered-delivery latency. It does not model link bandwidth limits,
+packet loss, browsers or real disk I/O. Example measured run:
+
+| Simulated RTT | One chunk (MiB/s) | Sixteen chunks (MiB/s) | Ratio |
+| --- | ---: | ---: | ---: |
+| 10 ms | 4.22 | 23.10 | 5.5x |
+| 50 ms | 1.13 | 15.72 | 13.9x |
+| 100 ms | 0.59 | 8.76 | 14.8x |
+
+Peak outstanding bytes were 1,048,576 in all 16-chunk trials. Rates measure
+first binary send through delivery of the final data ACK; source hashing
+and final export are separate. Results vary between runs.
+
+### End-to-end acceptance and speed comparison
+
+1. Before replacing the old deployment, record v3 baseline with the same
+   non-sensitive file (e.g. the 41.6 MB video, then a 256 MiB file), the same
+   sender/receiver devices and browsers, Wi-Fi, and storage destination.
+   Repeat three times and record median transfer speed and elapsed time from
+   Get through verified completion. Keep the source file unchanged.
+2. Deploy v4 or use a staging HTTPS frontend whose **exact** origin is allowed
+   by the signaling backend. Refresh both browsers and repeat the same
+   measurements. Do not mix versions. Use the same storage mode (OPFS vs RAM);
+   use a writable regular browser window for larger files.
+3. Test on one LAN, on separate internet networks when direct connectivity
+   succeeds, Chrome-to-Safari and Safari-to-Chrome, and mobile browsers.
+   Lack of TURN can prevent a cross-network connection independently of speed.
+4. On a file large enough to observe progress, pause for 10 seconds, resume,
+   disconnect the receiver briefly, reconnect while the original sender tab
+   remains open, then test cancel and Get again on the same connection.
+   Confirm no false success, stale received chunks, or unwanted reconnect
+   after intentional cancellation. A user may need manual retry if the
+   network interruption exceeds the automatic retry budget.
+5. After every successful save compare source and received SHA-256 using
+   `shasum -a 256 "/path/to/file"` on each Mac. Both digests must match.
+   Verify several queued files and one file larger than the memory fallback
+   limit. Use enough free disk space for staging and verified export.
+6. Record file size, browser versions, connection type, storage mode, median
+   observed speed, end-to-end elapsed time and digest result. A speedup is
+   expected mainly when latency left the previous one-chunk sender idle;
+   a disk-, CPU- or bandwidth-limited path may show less improvement.
+
+Real multi-device, cross-network, large-file and native browser download
+acceptance is still outstanding; local browser smoke tests do not establish
+production throughput or NAT reliability.

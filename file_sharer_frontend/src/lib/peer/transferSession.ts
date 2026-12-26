@@ -210,14 +210,14 @@ export class TransferSession {
           progress: 100, fileProgresses: { ...this.store.getSnapshot().fileProgresses, [file.index]: 100 } });
         this.store.status('complete', 'File sent successfully and verified.');
       },
-      error: error => {
+      error: (error, protocolClosed = false) => {
         if (!current()) return;
         const issue = explainFailure(error, this.role === 'sender' ? 'upload' : 'download');
         if (issue.reconnect && this.operation) this.resumeId = this.operation.file.id;
         this.endOperation(issue.reconnect);
         this.finishUI();
         if (!issue.reconnect) this.events.cancelled();
-        const fatal = /peer exceeded receive window|unsupported transfer protocol/i.test(error.message);
+        const fatal = protocolClosed || /peer exceeded receive window|unsupported transfer protocol|invalid acknowledged offset|unexpected acknowledgement|cancellation acknowledgement timed out/i.test(error.message);
         this.store.status('error', issue.message, fatal);
         if (issue.reconnect || fatal) channel.close();
       },

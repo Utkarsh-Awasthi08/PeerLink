@@ -1,6 +1,14 @@
-// Protocol v3: one 64 KiB chunk in flight. SHA-256 chain provides bounded-memory
+// Protocol v4: receiver-advertised bounded sliding window of 64 KiB chunks.
+// SHA-256 chain provides bounded-memory
 // whole-file verification: H(n) = SHA256(H(n-1) || chunk(n)), H(0) = 32 zero bytes.
+export const VERSION = 4;
 export const CHUNK = 64 * 1024;
+export const WINDOW_CHUNKS = 16;
+export const WINDOW_BYTES = CHUNK * WINDOW_CHUNKS;
+const CONTROL_QUEUE_BYTES = 3 * CHUNK;
+const CONTROL_QUEUE_FRAMES = 64;
+const validWindow = n => Number.isInteger(n) && n >= 1 && n <= WINDOW_CHUNKS;
+const cancelled = signal => check(!signal.aborted, 'Transfer cancelled or connection closed');
 export const MAX_RAM = 32 * 1024 * 1024;
 export const ZERO = '0'.repeat(64);
 export function check(ok, message = 'Invalid transfer message') { if (!ok) throw new Error(message); }
@@ -32,16 +40,18 @@ export async function chain(previous, bytes) {
 }
 export function bounded(promise, signal, ms = 30000) {
   return new Promise((resolve,reject) => {
-    let timer;
+    let timer, settled=false;
     const abort = () => finish(new Error('Transfer cancelled or connection closed'));
     const finish = (error,value) => {
+      if(settled)return;
+      settled=true;
       clearTimeout(timer); signal?.removeEventListener('abort',abort);
       error ? reject(error) : resolve(value);
     };
     timer=setTimeout(()=>finish(new Error('Transfer timed out')),ms);
+    Promise.resolve(promise).then(v=>finish(null,v),e=>finish(e));
     if(signal?.aborted) { abort(); return; }
     signal?.addEventListener('abort',abort,{once:true});
-    Promise.resolve(promise).then(v=>finish(null,v),e=>finish(e));
   });
 }
 export async function checksum(file, signal, progress = ()=>{}) {
@@ -53,52 +63,93 @@ export async function checksum(file, signal, progress = ()=>{}) {
   return hash;
 }
 
-/** Testable transport independent of React, WebRTC, and browser disk APIs. */
+/** Testable transport independent of React, WebRTC, and browser disk APIs.
+ * Requires a reliable, ordered data channel. Raw binary frames belong to the
+ * active request; the cancel acknowledgement is a barrier before a new request.
+ */
 export class Transfer {
-  constructor(send, callbacks = {}, timeout = 30000) {
+  constructor(send, callbacks = {}, timeout = 30000, windowChunks = WINDOW_CHUNKS) {
+    check(validWindow(windowChunks), 'Invalid receive window');
     this.send=send; this.cb=callbacks; this.timeout=timeout;
+    this.windowChunks=windowChunks;
     this.controller=new AbortController(); this.waiters=new Map(); this.receiving=null;
-    this.sending=null; this.queue=Promise.resolve(); this.queuedBytes=0;
+    this.sending=null; this.queue=Promise.resolve();
+    this.queuedBinaryBytes=0; this.queuedControlBytes=0;
+    this.queuedBinaryFrames=0; this.queuedControlFrames=0;
+    this.draining=null; this.receiveCleanup=null;
   }
-  emit(message) { check(!this.controller.signal.aborted); this.send(JSON.stringify({v:3,...message})); }
-  wait(type, run) {
-    const key=type;
-    check(!this.waiters.has(key));
-    const p=new Promise((resolve,reject)=>this.waiters.set(key,{resolve,reject}));
-    const result=bounded(p,this.controller.signal,type==='session_end_ack'?1500:this.timeout).finally(()=>this.waiters.delete(key));
-    try { run(); } catch(e) { this.waiters.get(key)?.reject(e); }
+  emit(message) { cancelled(this.controller.signal); this.send(JSON.stringify({v:VERSION,...message})); }
+  wait(type, run, signal=this.controller.signal) {
+    check(!this.waiters.has(type));
+    const p=new Promise((resolve,reject)=>this.waiters.set(type,{resolve,reject}));
+    const result=bounded(p,signal,type==='session_end_ack'?1500:this.timeout).finally(()=>this.waiters.delete(type));
+    try { run(); } catch(e) { this.waiters.get(type)?.reject(e); }
     return result;
   }
-  close() { clearTimeout(this.idleTimer); this.controller.abort(); this.waiters.clear(); }
+  close() { clearTimeout(this.idleTimer); this.controller.abort(); }
+  fail(error) {
+    if(this.controller.signal.aborted)return;
+    this.close();
+    void this.finishReceive(false).catch(()=>{});
+    this.cb.error?.(error,true);
+  }
   async receive(file,sink) {
-    check(!this.receiving && !this.sending,'Another transfer is active');
+    cancelled(this.controller.signal);
+    check(!this.receiving && !this.sending && !this.draining && !this.receiveCleanup,'Another transfer is active');
     const controller=new AbortController();
     const off=()=>controller.abort(); this.controller.signal.addEventListener('abort',off,{once:true});
-    const state={file,sink,controller,offset:sink.offset||0,hash:sink.hash||ZERO,off};
+    const state={file,sink,controller,offset:sink.offset||0,hash:sink.hash||ZERO,off,cancelled:false};
     this.receiving=state; this.remotePaused=false; this.touch();
-    this.emit({type:'request',id:file.id,index:file.index,offset:state.offset,hash:state.hash});
+    this.emit({type:'request',id:file.id,index:file.index,offset:state.offset,hash:state.hash,windowChunks:this.windowChunks});
   }
   touch() {
     clearTimeout(this.idleTimer);
     if(this.receiving && !this.remotePaused) this.idleTimer=setTimeout(()=>{
       const error=new Error('Receiving timed out; retry to resume');
       this.close();
-      void this.finishReceive(false,true).finally(()=>this.cb.error?.(error));
+      void this.finishReceive(false,true).catch(()=>{}).finally(()=>this.cb.error?.(error));
     },this.timeout);
   }
   async cancel() {
-    const state=this.receiving || this.sending;
-    if(!state) return;
-    try { this.emit({type:'cancel',id:state.file.id}); } catch {}
+    if(this.draining) return this.draining.done;
+    if(this.receiving) return this.cancelReceive();
+    const state=this.sending;
+    if(!state) return this.receiveCleanup;
     state.controller.abort();
-    if(this.receiving) await this.finishReceive(false);
+    await state.done;
+    if(!this.controller.signal.aborted) this.emit({type:'cancel',id:state.file.id});
+  }
+  /** Stop writing immediately; do not request another file until the ordered
+   * sender has stopped emitting chunks and acknowledged the cancellation. */
+  cancelReceive() {
+    if(this.draining)return this.draining.done;
+    const state=this.receiving;
+    if(!state)return this.receiveCleanup;
+    const drain={id:state.file.id, done:null};
+    this.draining=drain;
+    const cleanup=this.finishReceive(false);
+    const ack=this.wait('cancel_ack',()=>this.emit({type:'cancel',id:drain.id}));
+    drain.done=Promise.allSettled([cleanup,ack]).then(([clean,confirmed])=>{
+      if(confirmed.status==='rejected' && !this.controller.signal.aborted) {
+        const error=new Error('Cancellation acknowledgement timed out; retry connection');
+        this.fail(error); throw error;
+      }
+      if(clean.status==='rejected')throw clean.reason;
+    }).finally(()=>{if(this.draining===drain)this.draining=null;});
+    return drain.done;
   }
   async finishReceive(success, preserve=false) {
     const state=this.receiving;
-    if(!state) return;
-    clearTimeout(this.idleTimer); this.receiving=null; state.controller.abort();
+    if(!state) return this.receiveCleanup;
+    clearTimeout(this.idleTimer); this.receiving=null;
+    if(!success)state.cancelled=true;
+    state.controller.abort();
     this.controller.signal.removeEventListener('abort',state.off);
-    await bounded(success ? state.sink.close() : state.sink.abort(preserve),null,this.timeout);
+    // Also track cleanup after receiving has been cleared, so detach/new
+    // requests cannot race an old OPFS writer that is still shutting down.
+    const cleanup=bounded(Promise.resolve().then(()=>success ? state.sink.close() : state.sink.abort(preserve)),null,this.timeout);
+    this.receiveCleanup=cleanup;
+    try { await cleanup; } finally { if(this.receiveCleanup===cleanup)this.receiveCleanup=null; }
   }
   async endSession(reason='disconnect') {
     const token=crypto.randomUUID();
@@ -108,57 +159,105 @@ export class Transfer {
     } finally {this.endToken=null;}
   }
   input(data) {
+    if(this.controller.signal.aborted)return;
     // Process session intent before queued disk work. A channel close must not
     // beat a disconnect message simply because a write is still in flight.
     if(typeof data==='string' && data.length<512){
       try {
         const m=JSON.parse(data);
-        if(m?.v===3 && m.type==='session_end' && typeof m.token==='string'
+        if(m?.v===VERSION && m.type==='session_end' && typeof m.token==='string'
           && /^[a-f0-9-]{36}$/.test(m.token) && ['disconnect','kick'].includes(m.reason)){
           this.emit({type:'session_end_ack',token:m.token});
           this.cb.end?.(m.reason);
           return;
         }
-        if(m?.v===3 && m.type==='session_end_ack' && this.endToken===m.token){
+        if(m?.v===VERSION && m.type==='session_end_ack' && this.endToken===m.token){
           this.waiters.get('session_end_ack')?.resolve(m);
           return;
         }
+        // On an ordered channel this cancel follows all emitted binary chunks.
+        // Interrupt an active write now; queued frames will be discarded.
+        if(m?.v===VERSION && m.type==='cancel' && this.receiving?.file.id===m.id){
+          this.receiving.cancelled=true;
+          this.receiving.controller.abort();
+          clearTimeout(this.idleTimer);
+        }
       } catch { /* regular validation below handles malformed messages */ }
     }
-    // Bound application queues as well as the sender's transport queue.
-    const size=typeof data==='string' ? data.length*2 : data.byteLength;
-    if(size>CHUNK+2048 || this.queuedBytes+size>CHUNK*3) {
-      this.cb.error?.(new Error('Peer exceeded receive window')); this.close(); void this.finishReceive(false).catch(()=>{}); return;
+    // Independently bound queued file bytes and control messages. Return
+    // binary credit BEFORE emitting an ACK, even on synchronous transports.
+    const binary=typeof data!=='string';
+    const size=binary?data?.byteLength:data.length*2;
+    const counter=binary?'queuedBinaryBytes':'queuedControlBytes';
+    const limit=binary?this.windowChunks*CHUNK:CONTROL_QUEUE_BYTES;
+    const frames=binary?'queuedBinaryFrames':'queuedControlFrames';
+    const frameLimit=binary?this.windowChunks:CONTROL_QUEUE_FRAMES;
+    if((binary && !(data instanceof ArrayBuffer)) || !Number.isSafeInteger(size) || size<=0
+      || size>(binary?CHUNK:CHUNK+2048) || this[counter]+size>limit || this[frames]>=frameLimit) {
+      this.fail(new Error('Peer exceeded receive window')); return;
     }
-    this.queuedBytes+=size;
-    this.queue=this.queue.then(()=>this.handle(data)).catch(async error=>{
-      if(this.controller.signal.aborted)return;
-      try { this.emit({type:'cancel',id:this.receiving?.file.id}); } catch {}
-      try { await this.finishReceive(false); } catch {}
-      this.cb.error?.(error);
-    }).finally(()=>this.queuedBytes-=size);
+    this[counter]+=size; this[frames]++;
+    const receiver=this.receiving;
+    let released=false;
+    const release=()=>{if(!released){released=true;this[counter]-=size;this[frames]--;}};
+    this.queue=this.queue.then(()=>this.handle(data,release,receiver)).catch(error=>{
+      if(this.controller.signal.aborted || (binary && receiver?.cancelled))return;
+      if(/unsupported transfer protocol|invalid acknowledged offset|unexpected acknowledgement/i.test(error.message)){
+        this.fail(error); return;
+      }
+      if(this.receiving){
+        // Do not await the cancellation barrier inside the input queue.
+        // The barrier itself must be processed by this queue.
+        void this.cancelReceive().then(()=>{
+          if(!this.controller.signal.aborted)this.cb.error?.(error);
+        },cleanupError=>{
+          if(!this.controller.signal.aborted)this.cb.error?.(cleanupError);
+        });
+      }else{
+        this.fail(error);
+      }
+    }).finally(release);
   }
-  async handle(data) {
+  async handle(data,release,receiver) {
     const signal=this.controller.signal;
-    check(!signal.aborted);
+    cancelled(signal);
     if(typeof data!=='string') {
+      if(receiver?.cancelled || this.draining)return;
+      const r=this.receiving; check(r && r===receiver && r.expected,'Unexpected binary chunk');
       this.touch();
-      const r=this.receiving; check(r && r.expected,'Unexpected binary chunk');
       const expectedLength=Math.min(CHUNK,r.file.size-r.offset);
       check(data.byteLength===expectedLength && expectedLength>0,'Invalid chunk size');
       const hash=await bounded(chain(r.hash,data),r.controller.signal,this.timeout);
       await bounded(r.sink.write(data),r.controller.signal,this.timeout);
-      // checkpoint must finish before acknowledging; never acknowledge pending disk writes.
+      // Checkpoint must finish before acknowledging; never acknowledge pending disk writes.
       await bounded(r.sink.checkpoint(r.offset+data.byteLength,hash),r.controller.signal,this.timeout);
+      cancelled(r.controller.signal);
       r.offset+=data.byteLength; r.hash=hash;
       this.cb.progress?.(r.file.index,r.offset,r.file.size);
+      release();
       this.emit({type:'ack',id:r.file.id,offset:r.offset});
       return;
     }
     check(data.length<=CHUNK,'Control message too large');
-    const m=JSON.parse(data); check(m?.v===3,'Unsupported transfer protocol; refresh both devices');
-    if(['ack','ready','complete'].includes(m.type)) {
-      check(this.sending && m.id===this.sending.file.id,'Unexpected acknowledgement');
+    const m=JSON.parse(data); check(m?.v===VERSION,'Unsupported transfer protocol; refresh both devices');
+    if(m.type==='ack') {
+      const s=this.sending;
+      // Late ACKs may arrive while the sender is stopping a cancelled transfer.
+      if(!s || s.controller.signal.aborted)return;
+      check(m.id===s.file.id && s.phase==='streaming','Unexpected acknowledgement');
+      const next=s.ackedOffset+Math.min(CHUNK,s.file.size-s.ackedOffset);
+      check(Number.isSafeInteger(m.offset) && m.offset===next && m.offset>s.ackedOffset
+        && m.offset<=s.sentOffset,'Invalid acknowledged offset');
+      s.ackedOffset=m.offset;
+      this.cb.progress?.(s.file.index,m.offset,s.file.size);
+      this.waiters.get('ack')?.resolve(m);
+      return;
+    }
+    if(m.type==='ready' || m.type==='complete') {
+      const s=this.sending;
+      if(!s || s.controller.signal.aborted)return;
+      check(m.id===s.file.id && s.phase===m.type && this.waiters.has(m.type),'Unexpected acknowledgement');
+      check(m.offset===(m.type==='ready'?s.ackedOffset:s.file.size),'Invalid acknowledged offset');
       this.waiters.get(m.type)?.resolve(m); return;
     }
     if(m.type==='manifest') { this.cb.manifest?.(manifest(m.files)); return; }
@@ -168,15 +267,30 @@ export class Transfer {
       // Sending runs separately so ACK messages can be processed while it waits.
       this.cb.request?.(m); return;
     }
+    if(m.type==='cancel_ack') {
+      if(this.draining?.id===m.id)this.waiters.get('cancel_ack')?.resolve(m);
+      return;
+    }
     if(m.type==='cancel') {
-      if(this.sending?.file.id===m.id) { this.sending.controller.abort(); this.cb.cancel?.(); }
-      if(this.receiving?.file.id===m.id) { await this.finishReceive(false); this.cb.cancel?.(); }
+      check(typeof m.id==='string' && /^[a-f0-9]{32}$/.test(m.id),'Invalid cancellation');
+      const s=this.sending;
+      if(s?.file.id===m.id) {
+        s.controller.abort(); this.cb.cancel?.();
+        await s.done;
+      }
+      if(this.receiving?.file.id===m.id) {
+        await this.finishReceive(false); this.cb.cancel?.();
+      }
+      // Ordered barrier: no more binary messages belonging to the cancelled request.
+      this.emit({type:'cancel_ack',id:m.id});
       return;
     }
     if(m.type==='pause' || m.type==='resume') {
+      if(this.draining || receiver?.cancelled)return;
       this.remotePaused=m.type==='pause';
       if(this.remotePaused) clearTimeout(this.idleTimer); else this.touch();
       this.cb.pause?.(m.type==='pause'); return; }
+    if(this.draining?.id===m.id || (receiver?.cancelled && receiver.file.id===m.id))return;
     const r=this.receiving;
     check(r && m.id===r.file.id,'Unsolicited transfer');
     if(m.type==='preparing') { this.touch(); this.cb.preparing?.(); return; }
@@ -196,40 +310,65 @@ export class Transfer {
     throw new Error('Unknown transfer message');
   }
   async sendFile(file,blob,request,paused=()=>false) {
+    cancelled(this.controller.signal);
     check(!this.sending && !this.receiving);
     const controller=new AbortController(), signal=controller.signal;
     const abort=()=>controller.abort(); this.controller.signal.addEventListener('abort',abort,{once:true});
-    this.sending={file,controller};
+    let done;
+    const state={file,controller,phase:'preparing',sentOffset:request.offset,ackedOffset:request.offset,
+      done:new Promise(resolve=>done=resolve)};
+    this.sending=state;
     try {
       check(request.id===file.id && request.index===file.index && Number.isSafeInteger(request.offset)
-        && request.offset>=0 && request.offset<=file.size
-        && (request.offset%CHUNK===0 || request.offset===file.size));
+        && request.offset>=0 && request.offset<=file.size && blob.size===file.size
+        && (request.offset%CHUNK===0 || request.offset===file.size) && validWindow(request.windowChunks),'Invalid transfer request');
+      const windowBytes=request.windowChunks*CHUNK;
       let hash=ZERO, prefix=ZERO;
       // Hash the original file in bounded chunks; also validate the receiver's resume prefix.
       let lastPreparing=0;
       for(let n=0;n<blob.size;n+=CHUNK) {
+        cancelled(signal);
         if(Date.now()-lastPreparing>5000){this.emit({type:'preparing',id:file.id});lastPreparing=Date.now();}
         hash=await bounded(chain(hash,await bounded(blob.slice(n,n+CHUNK).arrayBuffer(),signal,this.timeout)),signal,this.timeout);
         if(n+Math.min(CHUNK,blob.size-n)===request.offset) prefix=hash;
       }
       check(request.hash===prefix,'Resume checkpoint does not match source');
-      await bounded(this.wait('ready',()=>this.emit({type:'metadata',id:file.id,name:file.name,size:file.size,
-        offset:request.offset,algorithm:'sha256-chain-64k-v1',checksum:hash})),signal,this.timeout);
-      for(let offset=request.offset;offset<blob.size;) {
-        while(paused()) await bounded(new Promise(resolve=>setTimeout(resolve,100)),signal,this.timeout);
-        const bytes=await bounded(blob.slice(offset,offset+CHUNK).arrayBuffer(),signal,this.timeout);
-        const next=offset+bytes.byteLength;
-        const ack=await bounded(this.wait('ack',()=>this.send(bytes)),signal,this.timeout);
-        check(ack.offset===next,'Invalid acknowledged offset'); offset=next;
-        this.cb.progress?.(file.index,offset,file.size);
+      cancelled(signal);
+      state.phase='ready';
+      await this.wait('ready',()=>this.emit({type:'metadata',id:file.id,name:file.name,size:file.size,
+        offset:request.offset,algorithm:'sha256-chain-64k-v1',checksum:hash}),signal);
+      state.phase='streaming';
+      while(state.ackedOffset<file.size) {
+        cancelled(signal);
+        const offset=state.sentOffset;
+        const length=Math.min(CHUNK,file.size-offset);
+        if(length>0 && offset-state.ackedOffset+length<=windowBytes) {
+          while(paused()) await bounded(new Promise(resolve=>setTimeout(resolve,100)),signal,this.timeout);
+          const bytes=await bounded(blob.slice(offset,offset+length).arrayBuffer(),signal,this.timeout);
+          check(bytes.byteLength===length,'Source file size mismatch');
+          while(paused()) await bounded(new Promise(resolve=>setTimeout(resolve,100)),signal,this.timeout);
+          cancelled(signal);
+          // Reserve credit before sending: an ACK may arrive while reading the next chunk.
+          state.sentOffset=offset+bytes.byteLength;
+          this.send(bytes);
+        }else{
+          // No room (or all bytes sent). Each valid ACK frees credit; wait
+          // only when necessary, and never finish until every byte is committed.
+          await this.wait('ack',()=>{},signal);
+        }
       }
-      const complete=await bounded(this.wait('complete',()=>this.emit({type:'eof',id:file.id})),signal,this.timeout);
-      check(complete.offset===file.size);
+      cancelled(signal);
+      state.phase='complete';
+      await this.wait('complete',()=>this.emit({type:'eof',id:file.id}),signal);
+      cancelled(signal);
       this.cb.sent?.(file);
     } finally {
       this.controller.signal.removeEventListener('abort',abort);
-      for(const w of this.waiters.values()) w.reject(new Error('Transfer ended'));
-      this.waiters.clear(); this.sending=null;
+      for(const type of ['ready','ack','complete']){
+        this.waiters.get(type)?.reject(new Error('Transfer ended'));
+        this.waiters.delete(type);
+      }
+      this.sending=null; done();
     }
   }
 }

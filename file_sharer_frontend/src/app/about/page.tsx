@@ -29,7 +29,7 @@ const TIMELINE = [
     phase: 'The Build',
     title: 'Engineering a verified transfer pipeline',
     body:
-      'A Spring Boot signaling server exchanges connection metadata and maintains temporary rooms. WebRTC carries file data in 64 KiB chunks, waiting for the receiver to acknowledge each committed write. The receiver checks the size and checksum before saving. OPFS provides local disk staging where supported; limited memory downloads are available for smaller files.',
+      'A Spring Boot signaling server exchanges connection metadata and maintains temporary rooms. WebRTC carries file data in 64 KiB chunks with up to 16 in flight, replenishing the window only when the receiver acknowledges committed writes. The receiver checks the size and checksum before saving. OPFS provides local disk staging where supported; limited memory downloads are available for smaller files.',
   },
   {
     icon: '🚀',

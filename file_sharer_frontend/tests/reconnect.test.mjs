@@ -79,7 +79,7 @@ test('Get on an open receiver does not reconnect on signaling error or stale neg
   const pc=h.peers[0];
   const dc={readyState:'open',send(){},close(){this.readyState='closed';this.onclose?.();}};
   pc.ondatachannel({channel:dc});dc.onopen();
-  dc.onmessage({data:JSON.stringify({v:3,type:'manifest',files:[{id:'a'.repeat(32),index:0,name:'test.bin',size:8}]})});
+  dc.onmessage({data:JSON.stringify({v:protocol.VERSION,type:'manifest',files:[{id:'a'.repeat(32),index:0,name:'test.bin',size:8}]})});
   await flush();
   await h.hook.requestFile(0);
   assert.equal(h.hook.downloadingIndex,0);
@@ -106,7 +106,7 @@ test('data-channel disconnect is acknowledged and disables retries before channe
  const h=harness();
  try{
   const dc=await h.connected();
-  dc.input({v:3,type:'session_end',token:crypto.randomUUID(),reason:'disconnect'});
+  dc.input({v:protocol.VERSION,type:'session_end',token:crypto.randomUUID(),reason:'disconnect'});
   await flush();
   assert.ok(dc.sent.some(s=>JSON.parse(s).type==='session_end_ack'));
   assert.equal(h.hook.status,'Disconnected by sender.');
@@ -119,9 +119,9 @@ test('sender file cancel stops automatic retry but leaves Get available for a ne
  try{
   const dc=await h.connected();
   const id='a'.repeat(32);
-  dc.input({v:3,type:'manifest',files:[{id,index:0,name:'test.bin',size:8}]});await flush();
+  dc.input({v:protocol.VERSION,type:'manifest',files:[{id,index:0,name:'test.bin',size:8}]});await flush();
   await h.hook.requestFile(0);
-  dc.input({v:3,type:'cancel',id});await flush();
+  dc.input({v:protocol.VERSION,type:'cancel',id});await flush();
   assert.equal(h.hook.downloadingIndex,null);
   assert.equal(h.hook.autoDownloadAllowed,false);
   assert.equal(h.hook.isPeerConnected,true);
@@ -143,7 +143,7 @@ test('sender Disconnect Peer announces intent and waits for acknowledgement befo
   assert.equal(ending.reason,'disconnect');
   assert.equal(dc.readyState,'open');
   assert.ok(h.sockets[0].sent.some(m=>m.type==='kick_receiver'));
-  dc.input({v:3,type:'session_end_ack',token:ending.token});await flush();
+  dc.input({v:protocol.VERSION,type:'session_end_ack',token:ending.token});await flush();
   assert.equal(dc.readyState,'closed');
   assert.equal(h.hook.isPeerConnected,false);
  }finally{await h.cleanup();}
@@ -158,7 +158,7 @@ test('sender Cancel & Start Over announces departure before closing the room',as
   const ending=dc.sent.map(s=>JSON.parse(s)).find(m=>m.type==='session_end');
   assert.equal(ending.reason,'disconnect');
   assert.equal(h.sockets[0].readyState,1);
-  dc.input({v:3,type:'session_end_ack',token:ending.token});await flush();
+  dc.input({v:protocol.VERSION,type:'session_end_ack',token:ending.token});await flush();
   assert.equal(h.sockets[0].readyState,3);assert.equal(dc.readyState,'closed');
  }finally{await h.cleanup();}
 });
@@ -225,7 +225,7 @@ test('cancelling while opening disk storage aborts the late writer without reque
  try{
   const dc=await h.connected();
   const id='a'.repeat(32);
-  dc.input({v:3,type:'manifest',files:[{id,index:0,name:'test.bin',size:8}]});await flush();
+  dc.input({v:protocol.VERSION,type:'manifest',files:[{id,index:0,name:'test.bin',size:8}]});await flush();
   const request=h.hook.requestFile(0);await flush();
   assert.equal(opened,true);
   assert.equal(h.hook.statusKind,'preparing');

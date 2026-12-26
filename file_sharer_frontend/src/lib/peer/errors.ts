@@ -41,6 +41,8 @@ export function explainFailure(error: unknown, source: 'download' | 'upload' | '
     return problem('network', 'The two tabs use different transfer versions. Refresh both pages and create a new invite.');
   if (/receiving timed out; retry to resume/.test(message))
     return problem('timeout', 'Transfer stopped responding. Reconnecting to resume a saved disk download if possible.', true);
+  if (/cancellation acknowledgement timed out/.test(message))
+    return problem('network', 'The peer did not confirm cancellation. Retry the connection before downloading another file.');
   if (/timed out|timeout/.test(message))
     return problem('timeout', 'The transfer took too long to respond. Keep both tabs open, check your connection and available storage, then retry.');
   if (/cancelled or connection closed|connection closed|channel closed/.test(message))
