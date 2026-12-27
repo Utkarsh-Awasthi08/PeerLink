@@ -1,4 +1,4 @@
-// The actual v5 protocol with one versus sixteen advertised chunks.
+// The actual v6 protocol with one versus sixteen advertised chunks.
 // Simulated ordered delivery with a fixed per-direction delay; no real network,
 // browser, filesystem or bandwidth cap. Timings are illustrative, not field results.
 import { performance } from 'node:perf_hooks';
@@ -40,7 +40,7 @@ async function measure(rtt,windowChunks,diskMs=2) {
     const msg=JSON.parse(data);
     deliver(()=>sender,data,()=>{
       if(msg.type==='ack') {
-        assert.ok(msg.offset<=committed,'ACK advanced beyond committed bytes');
+        assert.ok(msg.offset<=written,'ACK advanced beyond written bytes');
         acked=msg.offset;if(acked===SIZE)lastAck=performance.now();
       }
     });
@@ -54,7 +54,7 @@ async function measure(rtt,windowChunks,diskMs=2) {
   }finally{sender.close();receiver.close();await receiver.finishReceive(false);for(const timer of timers)clearTimeout(timer);}
 }
 
-console.log('4 MiB file, 64 KiB chunks, 2 ms simulated write delay per chunk.');
+console.log(`4 MiB file, ${CHUNK/1024} KiB chunks, 2 ms simulated write delay per chunk.`);
 console.log('RTT | 1 chunk MiB/s | 16 chunks MiB/s | speedup | peak outstanding bytes');
 for(const rtt of [10,50,100]){
   const one=await measure(rtt,1),many=await measure(rtt,WINDOW_CHUNKS);

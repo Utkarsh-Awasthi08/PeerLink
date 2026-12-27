@@ -76,16 +76,17 @@ export class TransferSession {
       channel.close();
     }
     this.finishUI();
+    this.store.update({ transferChunkSize: null });
     this.cleanup = Promise.allSettled([this.cleanup, engine?.finishReceive(false, preserve), operation?.setupDone]).then(() => {});
     await this.cleanup;
   }
 
   resetPeerProgress() {
-    this.store.update({ progress: 0, fileProgresses: {}, checksumProgresses: {}, queuedFiles: new Set(), completedFiles: new Set(), storageFallbackIndex: null });
+    this.store.update({ progress: 0, fileProgresses: {}, checksumProgresses: {}, transferChunkSize: null, queuedFiles: new Set(), completedFiles: new Set(), storageFallbackIndex: null });
   }
 
   clearManifest() {
-    this.store.update({ manifest: [], checksumProgresses: {}, storageFallbackIndex: null });
+    this.store.update({ manifest: [], checksumProgresses: {}, transferChunkSize: null, storageFallbackIndex: null });
   }
 
   clearSharedFiles() {
@@ -128,7 +129,7 @@ export class TransferSession {
     if (file && this.isOpen) this.engine?.emit({ type: 'queue', id: file.id, index });
   };
 
-  attach(channel: RTCDataChannel) {
+  attach(channel: RTCDataChannel, getSendLimit: () => number | undefined = () => undefined) {
     if (this.engine) { channel.close(); return; }
     this.channel = channel;
     channel.binaryType = 'arraybuffer';
@@ -176,6 +177,9 @@ export class TransferSession {
         }).finally(() => {
           if (current() && this.operation === operation) { this.endOperation(false); this.finishUI(); }
         });
+      },
+      chunkSize: bytes => {
+        if (current()) this.store.update({ transferChunkSize: bytes });
       },
       progress: (index, bytes, total) => {
         if (!current()) return;
@@ -247,7 +251,7 @@ export class TransferSession {
         this.store.update({ isPaused: value });
         this.store.status(value ? 'paused' : 'transferring', value ? 'Transfer paused.' : 'Transfer resumed.');
       },
-    });
+    }, undefined, undefined, getSendLimit);
     this.engine = engine;
     channel.onmessage = e => { if (current()) engine.input(e.data); };
     let opened = false;
@@ -269,7 +273,7 @@ export class TransferSession {
     this.endOperation(false);
     const checksumProgresses = { ...this.store.getSnapshot().checksumProgresses };
     delete checksumProgresses[file.id];
-    this.store.update({ checksumProgresses });
+    this.store.update({ checksumProgresses, transferChunkSize: null });
     this.operation = { controller: new AbortController(), file, preserve: false };
     this.busy = true;
     this.paused = false;

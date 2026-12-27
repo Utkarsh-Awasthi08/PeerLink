@@ -47,7 +47,7 @@ export class PeerLinkController {
     });
     this.rtc = new WebRtcPeer({
       candidate: candidate => { this.signaling?.send('ice-candidate', candidate); },
-      channel: channel => this.transfer.attach(channel),
+      channel: channel => this.transfer.attach(channel, () => this.rtc.maxMessageSize),
       failed: () => {
         if (this.intentional) return;
         this.signaling?.reportFailure();

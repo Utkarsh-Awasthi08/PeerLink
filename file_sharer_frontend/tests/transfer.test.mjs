@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {Transfer,VERSION,WINDOW_CHUNKS,WINDOW_BYTES,CHUNK,CHECKSUM_BLOCK,CHECKSUM_ALGORITHM,ZERO,chain,checksum,manifest,safeName,bounded} from '../src/lib/transfer/protocol.mjs';
+import {Transfer,VERSION,WINDOW_CHUNKS,WINDOW_BYTES,CHUNK,selectChunkSize,CHECKSUM_BLOCK,CHECKSUM_ALGORITHM,ZERO,chain,checksum,manifest,safeName,bounded} from '../src/lib/transfer/protocol.mjs';
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const until=async(f,attempts=100)=>{for(let i=0;i<attempts;i++){if(f())return;await sleep(5);}throw Error('Test condition timed out');};
 const file={id:'a'.repeat(32),index:0,name:'example.bin',size:CHUNK*2+7};
@@ -21,7 +21,7 @@ function pair(options={}) {
  a=new Transfer(data=>{
    if(data instanceof ArrayBuffer){sent+=data.byteLength;peak=Math.max(peak,sent+(options.offset||0)-acked);}
    queueMicrotask(()=>b.input(data));
- },{sent:()=>done=true,error:e=>{error=e;errors.push(e);}},options.timeout??2000);
+ },{sent:()=>done=true,error:e=>{error=e;errors.push(e);}},options.timeout??2000,WINDOW_CHUNKS,options.getSendLimit??(()=>CHUNK));
  b=new Transfer(data=>{
    const m=JSON.parse(data);
    if(m.type==='ack'){acks.push(m.offset);acked=m.offset;}
@@ -40,7 +40,7 @@ test('SHA256 chain agrees with independent Node crypto and covers empty files',a
  assert.equal(await chain(ZERO,chunk),expected);
  assert.equal(await checksum(new Blob([])),ZERO);
 });
-test('source is read once in 1 MiB blocks; streaming starts before the second block finishes hashing',async()=>{
+test('source is read once in 4 MiB blocks; streaming starts before the second block finishes hashing',async()=>{
  const p=pair({size:CHECKSUM_BLOCK*2+17}),senderProgress=[],receiverProgress=[],reads=[];
  let releaseSecond;
  const slowSource={size:p.blob.size,slice(...args){
@@ -142,7 +142,7 @@ test('short transfer EOF is rejected before closing destination',async()=>{
  try{
   await receiver.receive(file,out);
   receiver.input(JSON.stringify({v:VERSION,type:'metadata',id:file.id,name:file.name,size:file.size,
-   offset:0,algorithm:CHECKSUM_ALGORITHM,prefixHash:ZERO}));
+   offset:0,algorithm:CHECKSUM_ALGORITHM,prefixHash:ZERO,chunkSize:CHUNK}));
   receiver.input(JSON.stringify({v:VERSION,type:'eof',id:file.id,checksum:ZERO}));
   await until(()=>receiver.error);assert.equal(out.closed,false);assert.equal(out.discarded,true);
  }finally{receiver.close();}
@@ -253,7 +253,7 @@ test('receiver rejects a seventeenth queued chunk while disk is stalled',async()
  try{
   await receiver.receive(item,out);
   receiver.input(JSON.stringify({v:VERSION,type:'metadata',id:item.id,name:item.name,size:item.size,
-   offset:0,algorithm:CHECKSUM_ALGORITHM,prefixHash:ZERO}));
+   offset:0,algorithm:CHECKSUM_ALGORITHM,prefixHash:ZERO,chunkSize:CHUNK}));
   for(let n=0;n<WINDOW_CHUNKS;n++)receiver.input(new ArrayBuffer(CHUNK));
   await until(()=>release);
   assert.equal(receiver.queuedBinaryBytes,WINDOW_BYTES);
@@ -347,7 +347,7 @@ test('old protocol version is rejected before processing a manifest',async()=>{
  let manifest=false,error,fatal;
  const receiver=new Transfer(()=>{}, {manifest:()=>manifest=true,error:(e,f)=>{error=e;fatal=f;}});
  try{
-  receiver.input(JSON.stringify({v:4,type:'manifest',files:[file]}));
+  receiver.input(JSON.stringify({v:5,type:'manifest',files:[file]}));
   await until(()=>error);
   assert.match(error.message,/Unsupported transfer protocol/);
   assert.equal(fatal,true);assert.equal(manifest,false);assert.equal(receiver.controller.signal.aborted,true);
@@ -395,7 +395,7 @@ test('invalid receiver window cannot cause sender to emit file bytes',async()=>{
  }
 });
 
-test('1 MiB chain matches independent crypto across complete and partial blocks',async()=>{
+test('4 MiB chain matches independent crypto across complete and partial blocks',async()=>{
  const raw=Buffer.alloc(CHECKSUM_BLOCK*2+17,0xa5);
  let expected=Buffer.alloc(32);
  for(let offset=0;offset<raw.length;offset+=CHECKSUM_BLOCK)
@@ -444,7 +444,7 @@ test('mid-block checkpoints are rejected; a fully received short tail can resume
 });
 test('a virtual 1.5 GiB source never reads ahead beyond the bounded window plus one hash block',async()=>{
  const p=pair({size:0,windowChunks:2});
- const item={...p.item,size:1536*CHECKSUM_BLOCK};
+ const item={...p.item,size:1536*1024*1024};
  const reads=[];let unlock;
  const source={size:item.size,slice(start,end){
   reads.push([start,end]);
@@ -462,4 +462,67 @@ test('a virtual 1.5 GiB source never reads ahead beyond the bounded window plus 
   await p.b.cancel();assert.match((await p.a.task).message,/cancelled/);
   assert.equal(p.out.discarded,true);
  }finally{unlock?.();p.close();}
+});
+
+test('v6 prefers 256 KiB but falls back to a supported checksum-aligned message size',()=>{
+ assert.equal(CHUNK,256*1024);
+ assert.equal(CHECKSUM_BLOCK,4*1024*1024);
+ assert.equal(WINDOW_BYTES,CHECKSUM_BLOCK);
+ for(const [limit,expected] of [[Infinity,CHUNK],[CHUNK,CHUNK],[CHUNK-1,128*1024],[65536,65536],[48000,32768],[16384,16384],[undefined,65536],[NaN,65536]]){
+  assert.equal(selectChunkSize(limit),expected);
+  assert.equal(CHECKSUM_BLOCK%expected,0);
+ }
+ assert.throws(()=>selectChunkSize(16000),/message size too small/);
+});
+test('64 KiB fallback bounds the sliding window and validates ACKs and a 4 MiB checksum',async()=>{
+ const smaller=64*1024,p=pair({size:CHECKSUM_BLOCK+17,getSendLimit:()=>smaller});
+ let release,blocked=true;const write=p.out.write.bind(p.out);
+ p.out.write=async data=>{if(blocked)await new Promise(r=>release=r);await write(data);};
+ const selected=[];p.a.cb.chunkSize=bytes=>selected.push(bytes);p.b.cb.chunkSize=bytes=>selected.push(bytes);
+ try{
+  await p.b.receive(p.item,p.out);
+  await until(()=>release && p.sent===16*smaller);
+  assert.equal(p.b.queuedBinaryBytes,16*smaller);
+  assert.equal(p.acks.length,0);
+  assert.deepEqual(selected,[smaller,smaller]);
+  blocked=false;release();
+  await until(()=>p.done,300);
+  assert.equal(p.peak,16*smaller);
+  assert.equal(p.acks.at(-1),p.item.size);
+  assert.equal(p.out.bytes.length,65);
+  assert.equal(p.out.bytes.at(-1).byteLength,17);
+  assert.equal(p.out.digest,await checksum(p.blob));
+ }finally{blocked=false;release?.();p.close();}
+});
+test('a 4 MiB checkpoint can resume using a different network chunk size',async()=>{
+ const size=CHECKSUM_BLOCK+CHUNK+17;
+ const bytes=new Uint8Array(size).map((_,i)=>i%251);
+ const prefix=await checksum(new Blob([bytes.subarray(0,CHECKSUM_BLOCK)]));
+ const p=pair({size,offset:CHECKSUM_BLOCK,hash:prefix,getSendLimit:()=>128*1024});
+ try{
+  await p.b.receive(p.item,p.out);await until(()=>p.done,300);
+  assert.equal(p.sent,CHUNK+17);
+  assert.deepEqual(p.out.bytes.map(b=>b.byteLength),[128*1024,128*1024,17]);
+  assert.equal(p.out.digest,await checksum(p.blob));
+ }finally{p.close();}
+});
+test('larger file chunks do not relax the text control-message limit',()=>{
+ const t=new Transfer(()=>{}, {error:e=>t.error=e});
+ t.input(' '.repeat(40000));
+ assert.equal(t.controller.signal.aborted,true);
+ assert.match(t.error.message,/window/);
+});
+test('invalid unaligned metadata chunk size is rejected before writing',async()=>{
+ const out=sink(),receiver=new Transfer(data=>{
+  const m=JSON.parse(data);
+  if(m.type==='cancel')queueMicrotask(()=>receiver.input(JSON.stringify({v:VERSION,type:'cancel_ack',id:m.id})));
+ },{error:e=>receiver.error=e});
+ try{
+  await receiver.receive(file,out);
+  receiver.input(JSON.stringify({v:VERSION,type:'metadata',id:file.id,name:file.name,size:file.size,
+    offset:0,algorithm:CHECKSUM_ALGORITHM,prefixHash:ZERO,chunkSize:200000}));
+  await until(()=>receiver.error);
+  assert.match(receiver.error.message,/Invalid transfer metadata/);
+  assert.equal(out.bytes.length,0);assert.equal(out.discarded,true);
+ }finally{receiver.close();}
 });

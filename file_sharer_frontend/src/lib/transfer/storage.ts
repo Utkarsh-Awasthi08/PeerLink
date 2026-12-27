@@ -18,7 +18,7 @@ export async function diskSink(id:string,size:number,onDone:(file:File)=>void|Pr
       && validCheckpoint(value.offset,size,value.hash)) cp={offset:value.offset,hash:value.hash};
   } catch {}
   let worker:Worker;
-  try {worker=new Worker('/opfs-sync-writer-v5.worker.js');}
+  try {worker=new Worker('/opfs-sync-writer-v6.worker.js');}
   catch(error){throw new StorageUnavailableError('start-worker',error);}
   let serial=0;
   const pending=new Map<number,{resolve:(value:unknown)=>void;reject:(reason:Error)=>void}>();

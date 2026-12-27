@@ -1,13 +1,24 @@
-// Protocol v5: 64 KiB wire frames, 1 MiB checksum blocks and resume checkpoints.
+// Protocol v6: up to 256 KiB wire frames, 4 MiB checksum blocks and resume checkpoints.
 // SHA-256 chain: H(n) = SHA256(H(n-1) || block(n)), H(0) = 32 zero bytes.
 // The sender hashes the same block it sends; the final digest travels with EOF.
-export const VERSION = 5;
-export const CHUNK = 64 * 1024;
-export const CHECKSUM_BLOCK = 1024 * 1024;
-export const CHECKSUM_ALGORITHM = 'sha256-chain-1m-v1';
+export const VERSION = 6;
+export const CHUNK = 256 * 1024;
+export const CHECKSUM_BLOCK = 4 * 1024 * 1024;
+export const CHECKSUM_ALGORITHM = 'sha256-chain-4m-v1';
 export const WINDOW_CHUNKS = 16;
 export const WINDOW_BYTES = CHUNK * WINDOW_CHUNKS;
-const CONTROL_QUEUE_BYTES = 3 * CHUNK;
+// Keep text-message limits independent of the larger binary frames.
+const CONTROL_CHUNK = 64 * 1024;
+const CONTROL_QUEUE_BYTES = 3 * CONTROL_CHUNK;
+const CHUNK_SIZES = [CHUNK, 128 * 1024, 64 * 1024, 32 * 1024, 16 * 1024];
+const validChunkSize = n => CHUNK_SIZES.includes(n);
+export function selectChunkSize(maxMessageSize) {
+  // The SCTP limit is directional. If unavailable, retain the previous 64 KiB size.
+  const limit = typeof maxMessageSize === 'number' && maxMessageSize > 0 ? maxMessageSize : CONTROL_CHUNK;
+  const chunkSize = CHUNK_SIZES.find(n => n <= limit);
+  check(chunkSize, 'WebRTC message size too small for file transfer; try another browser');
+  return chunkSize;
+}
 const CONTROL_QUEUE_FRAMES = 64;
 const validWindow = n => Number.isInteger(n) && n >= 1 && n <= WINDOW_CHUNKS;
 const cancelled = signal => check(!signal.aborted, 'Transfer cancelled or connection closed');
@@ -84,10 +95,10 @@ export async function checksum(file, signal, progress = ()=>{}) {
  * active request; the cancel acknowledgement is a barrier before a new request.
  */
 export class Transfer {
-  constructor(send, callbacks = {}, timeout = 30000, windowChunks = WINDOW_CHUNKS) {
+  constructor(send, callbacks = {}, timeout = 30000, windowChunks = WINDOW_CHUNKS, getSendLimit = () => CHUNK) {
     check(validWindow(windowChunks), 'Invalid receive window');
     this.send=send; this.cb=callbacks; this.timeout=timeout;
-    this.windowChunks=windowChunks;
+    this.windowChunks=windowChunks; this.getSendLimit=getSendLimit;
     this.controller=new AbortController(); this.waiters=new Map(); this.receiving=null;
     this.sending=null; this.queue=Promise.resolve();
     this.queuedBinaryBytes=0; this.queuedControlBytes=0;
@@ -207,11 +218,12 @@ export class Transfer {
     const binary=typeof data!=='string';
     const size=binary?data?.byteLength:data.length*2;
     const counter=binary?'queuedBinaryBytes':'queuedControlBytes';
-    const limit=binary?this.windowChunks*CHUNK:CONTROL_QUEUE_BYTES;
+    const binaryChunkSize=this.receiving?.chunkSize??CHUNK;
+    const limit=binary?this.windowChunks*binaryChunkSize:CONTROL_QUEUE_BYTES;
     const frames=binary?'queuedBinaryFrames':'queuedControlFrames';
     const frameLimit=binary?this.windowChunks:CONTROL_QUEUE_FRAMES;
     if((binary && !(data instanceof ArrayBuffer)) || !Number.isSafeInteger(size) || size<=0
-      || size>(binary?CHUNK:CHUNK+2048) || this[counter]+size>limit || this[frames]>=frameLimit) {
+      || size>(binary?binaryChunkSize:CONTROL_CHUNK+2048) || this[counter]+size>limit || this[frames]>=frameLimit) {
       this.fail(new Error('Peer exceeded receive window')); return;
     }
     this[counter]+=size; this[frames]++;
@@ -243,7 +255,7 @@ export class Transfer {
       if(receiver?.cancelled || this.draining)return;
       const r=this.receiving; check(r && r===receiver && r.metadataReceived,'Unexpected binary chunk');
       this.touch();
-      const expectedLength=Math.min(CHUNK,r.file.size-r.offset);
+      const expectedLength=Math.min(r.chunkSize,r.file.size-r.offset);
       check(data.byteLength===expectedLength && expectedLength>0,'Invalid chunk size');
       if(!r.block)r.block=new Uint8Array(Math.min(CHECKSUM_BLOCK,r.file.size-r.offset));
       const withinBlock=r.offset%CHECKSUM_BLOCK;
@@ -265,14 +277,14 @@ export class Transfer {
       this.emit({type:'ack',id:r.file.id,offset:r.offset});
       return;
     }
-    check(data.length<=CHUNK,'Control message too large');
+    check(data.length<=CONTROL_CHUNK,'Control message too large');
     const m=JSON.parse(data); check(m?.v===VERSION,'Unsupported transfer protocol; refresh both devices');
     if(m.type==='ack') {
       const s=this.sending;
       // Late ACKs may arrive while the sender is stopping a cancelled transfer.
       if(!s || s.controller.signal.aborted)return;
       check(m.id===s.file.id && s.phase==='streaming','Unexpected acknowledgement');
-      const next=s.ackedOffset+Math.min(CHUNK,s.file.size-s.ackedOffset);
+      const next=s.ackedOffset+Math.min(s.chunkSize,s.file.size-s.ackedOffset);
       check(Number.isSafeInteger(m.offset) && m.offset===next && m.offset>s.ackedOffset
         && m.offset<=s.sentOffset,'Invalid acknowledged offset');
       s.ackedOffset=m.offset;
@@ -333,7 +345,10 @@ export class Transfer {
     }
     if(m.type==='metadata') {
       check(!r.metadataReceived && m.size===r.file.size && m.name===r.file.name && m.offset===r.offset
-        && m.prefixHash===hashHex(r.hash) && m.algorithm===CHECKSUM_ALGORITHM,'Invalid transfer metadata');
+        && m.prefixHash===hashHex(r.hash) && m.algorithm===CHECKSUM_ALGORITHM
+        && validChunkSize(m.chunkSize),'Invalid transfer metadata');
+      r.chunkSize=m.chunkSize;
+      this.cb.chunkSize?.(r.chunkSize);
       this.touch(); r.metadataReceived=true;
       this.emit({type:'ready',id:r.file.id,offset:r.offset}); return;
     }
@@ -359,7 +374,10 @@ export class Transfer {
     try {
       check(request.id===file.id && request.index===file.index && blob.size===file.size
         && validCheckpoint(request.offset,file.size,request.hash) && validWindow(request.windowChunks),'Invalid transfer request or resume checkpoint');
-      const windowBytes=request.windowChunks*CHUNK;
+      const chunkSize=selectChunkSize(this.getSendLimit());
+      state.chunkSize=chunkSize;
+      const windowBytes=request.windowChunks*chunkSize;
+      this.cb.chunkSize?.(chunkSize);
       let hash=new Uint8Array(32), readHashMs=0;
       let lastPreparing=performance.now();
       const reportPreparing=(checkedBytes,complete=false)=>{
@@ -393,18 +411,18 @@ export class Transfer {
       if(request.offset===file.size)reportPreparing(file.size,true);
       state.phase='ready';
       await this.wait('ready',()=>this.emit({type:'metadata',id:file.id,name:file.name,size:file.size,
-        offset:request.offset,algorithm:CHECKSUM_ALGORITHM,prefixHash:request.hash}),signal);
+        offset:request.offset,algorithm:CHECKSUM_ALGORITHM,prefixHash:request.hash,chunkSize}),signal);
       state.phase='streaming';
       for(let n=request.offset;n<blob.size;n+=CHECKSUM_BLOCK){
         await waitUnpaused();
         const length=Math.min(CHECKSUM_BLOCK,blob.size-n);
-        // Read and hash once, then send the very same bytes as 64 KiB frames.
+        // Read and hash once, then send the very same bytes as negotiated-size frames.
         // Source buffering stays at one block even if the receive window is small.
         const block=await readBlock(n,length);
         if(n===request.offset || n+length===blob.size || performance.now()-lastPreparing>=500)
           reportPreparing(n+length,n+length===blob.size);
-        for(let at=0;at<length;at+=CHUNK){
-          const frameLength=Math.min(CHUNK,length-at);
+        for(let at=0;at<length;at+=chunkSize){
+          const frameLength=Math.min(chunkSize,length-at);
           await waitUnpaused();
           while(state.sentOffset-state.ackedOffset+frameLength>windowBytes){
             await this.wait('ack',()=>{},signal);

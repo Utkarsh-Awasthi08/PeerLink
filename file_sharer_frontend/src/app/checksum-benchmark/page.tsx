@@ -60,8 +60,8 @@ export default function ChecksumBenchmarkPage() {
             <thead className="border-b text-gray-500"><tr><th className="py-2">Method</th><th className="py-2 text-right">Median</th><th className="py-2 text-right">MiB/s</th></tr></thead>
             <tbody>{result.results.map(row => <tr key={row.id} className="border-b border-gray-100"><th scope="row" className="py-3 font-medium text-gray-800">{row.name}</th><td className="whitespace-nowrap py-3 text-right tabular-nums">{(row.medianMs/1000).toFixed(3)}s</td><td className="py-3 text-right tabular-nums">{row.mibPerSecond.toFixed(1)}</td></tr>)}</tbody>
           </table>
-          <p className="text-sm font-medium text-green-700" role="status">Native and WASM 1 MiB checksums match.</p>
-          <p className="text-xs text-gray-500">Includes file reads and hashing, not transfer time. WASM initialization: {result.wasmInitMs.toFixed(1)} ms (excluded from rounds). The 64 KiB chain uses different block boundaries.</p>
+          <p className="text-sm font-medium text-green-700" role="status">Native and WASM 4 MiB checksums match.</p>
+          <p className="text-xs text-gray-500">Includes file reads and hashing, not transfer time. WASM initialization: {result.wasmInitMs.toFixed(1)} ms (excluded from rounds). The 64 KiB and 1 MiB chains use different block boundaries.</p>
         </div>}
       </div>
     </div>

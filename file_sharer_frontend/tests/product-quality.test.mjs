@@ -179,7 +179,7 @@ test('public copy and README avoid misleading absolute guarantees and obsolete w
   assert.doesNotMatch(content,/unlimited (?:file )?size|zero RAM|E2EE|Gemini_Generated_Image_wslbmkwslbmkwslb/i,page);
  }
  const readme=readFileSync(new URL('../../README.md',import.meta.url),'utf8');
- assert.match(readme,/16 chunks \(1 MiB\)/);
+ assert.match(readme,/16 chunks \(4 MiB\)/);
  assert.match(readme,/32 MiB/);
  assert.match(readme,/64 MiB/);
  assert.match(readme,/30-second deadline/);

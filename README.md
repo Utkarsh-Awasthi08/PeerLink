@@ -9,18 +9,19 @@ Production backend: https://peerlink-backend-fl6p.onrender.com
 
 The receiver sees a validated manifest and chooses files individually or through a
 sequential download queue. Files have stable random transfer IDs for the sender tab's
-lifetime. The v5 data protocol keeps 64 KiB messages and allows up to 16 chunks (1 MiB)
-in flight. The receiver advertises its window (1–16 chunks) and returns credit
+lifetime. The v6 data protocol targets 256 KiB messages and allows up to 16 chunks (4 MiB)
+in flight. The sender picks a smaller aligned chunk size if the browser reports a lower
+WebRTC message limit (64 KiB if the limit is unknown). Both peers display the selected size. The receiver advertises its window (1–16 chunks) and returns credit
 only after a successful write and flush (the RAM path acknowledges after buffering
-the bytes). At each 1 MiB checksum boundary or EOF, credit also waits for the
+the bytes). At each 4 MiB checksum boundary or EOF, credit also waits for the
 resume checkpoint to be recorded. The sender replaces acknowledged chunks as space
 becomes available; it cannot send more than the advertised window. Sender
 completion requires the receiver's verified completion acknowledgement.
 
 The sender announces the file size and checksum algorithm, then reads and hashes
-one 1 MiB source block at a time as it transfers the same bytes in 64 KiB frames.
+one 4 MiB source block at a time as it transfers the same bytes in up to 256 KiB frames.
 New transfers do not pre-scan the file. The final SHA-256 chain digest accompanies EOF;
-this is a versioned chain over 1 MiB blocks, not the conventional SHA-256 file digest.
+this is a versioned chain over 4 MiB blocks, not the conventional SHA-256 file digest.
 Both peers display source read/hash progress separately from transfer progress.
 The receiver checks size, checksum and the staged bytes on disk before exporting
 the result. EOF alone never signifies success.
@@ -53,14 +54,14 @@ These values describe the code, not benchmark results or capacity guarantees.
 
 | Setting | Current behavior |
 | --- | --- |
-| Transfer protocol | v5, 64 KiB messages; receiver advertises 1–16 chunks (default 16, 1 MiB unacknowledged file bytes). Sliding window enforces credit independently of WebRTC buffers. |
-| Checksum and source reads | 1 MiB blocks; one source block is read and hashed at a time, with a bounded receiver hash block. Native Web Crypto SHA-256 chain; final digest sent at EOF. |
-| Application receive queue | Up to 1 MiB / 16 binary frames by default, plus at most 192 KiB estimated / 64 control frames. Individual binary frames limited to 64 KiB and text to 66 KiB estimated (two bytes per code unit). These are application queues, not total browser RAM. |
+| Transfer protocol | v6, up to 256 KiB messages; receiver advertises 1–16 chunks (default 16, up to 4 MiB unacknowledged file bytes). Smaller supported messages reduce the window proportionally. Sliding window enforces credit independently of WebRTC buffers. |
+| Checksum and source reads | 4 MiB blocks; one source block is read and hashed at a time, with a bounded receiver hash block. Native Web Crypto SHA-256 chain; final digest sent at EOF. |
+| Application receive queue | Up to 4 MiB / 16 binary frames by default, plus at most 192 KiB estimated / 64 control frames. Individual binary frames limited to the selected size (up to 256 KiB) and text to 66 KiB estimated (two bytes per code unit). These are application queues, not total browser RAM. |
 | Manifest | Up to 2,000 entries and 30,000 serialized characters, whichever is reached first; names up to 180 code units before normalization |
 | Memory downloads | 32 MiB default when OPFS API is absent; explicit fallback up to 64 MiB for eligible storage-open errors |
 | Storage/ACK/idle deadlines | 30 seconds per bounded operation or receive inactivity, excluding sender pause; source checksum progress reports at the start, first new block, about every 0.5 seconds when hashing advances, and completion |
 | Final verification/export | Outer receiver finalization and sender completion ACK each have a 30-second deadline; selected-folder pipe has a separate 120-second internal timeout, **not** a 120-second end-to-end guarantee |
-| Partial checkpoints | v5 checkpoints at 1 MiB boundaries or EOF; eligible for resume for 24 hours; browser storage eviction may remove them earlier |
+| Partial checkpoints | v6 checkpoints at 4 MiB boundaries or EOF; eligible for resume for 24 hours; browser storage eviction may remove them earlier |
 | Signaling join / negotiation | 20 seconds / 30 seconds |
 | Reconnect attempts | Four retries, after 1, 2, 4, 8 seconds; manual retry resets the budget |
 | Signaling heartbeat / server idle | 30 seconds / 180 seconds of inactivity |
@@ -85,7 +86,7 @@ The React hook is a thin adapter to a session controller. Modules under
 | `wakeLock.ts`, `state.ts`, `errors.ts` | Transfer resources, typed UI state and actionable failure messages |
 
 The wire protocol remains in `src/lib/transfer/protocol.mjs`, storage sinks in
-`src/lib/transfer/storage.ts`, and the disk I/O worker in `public/opfs-sync-writer-v5.worker.js`.
+`src/lib/transfer/storage.ts`, and the disk I/O worker in `public/opfs-sync-writer-v6.worker.js`.
 The Next.js configuration does not proxy upload/download requests: file bytes
 travel on the WebRTC data channel, not through the frontend or signaling server.
 The UI exposes polite status updates, assertive errors, labelled progress bars,
@@ -155,14 +156,14 @@ NEXT_PUBLIC_WS_URL=wss://peerlink-backend-fl6p.onrender.com/signaling
 ```
 Public values are compiled into the frontend and need a rebuild after changes.
 
-Refresh **both** sender and receiver tabs after deploying v5; earlier wire versions
-are incompatible and receive an actionable refresh message. Old v4 partial files
+Refresh **both** sender and receiver tabs after deploying v6; earlier wire versions
+are incompatible and receive an actionable refresh message. Old v5 (and earlier) partial files
 cannot resume under the new checksum format and start from zero. The signaling
 backend is unchanged.
 
 For device-local checksum comparisons, open [/checksum-benchmark](https://p2p-peer-link.vercel.app/checksum-benchmark) after deployment.
-The diagnostic compares the previous 64 KiB native chain, current 1 MiB native chain
-and an incremental WASM implementation of the same 1 MiB chain. It never uploads the
+The diagnostic compares the original 64 KiB and previous 1 MiB native chains, the
+current 4 MiB native chain and an incremental WASM implementation of the same 4 MiB chain. It never uploads the
 selected file. WASM is not used in production transfers.
 
 WebRTC data channels use encrypted DTLS transport ([RFC 8831](https://www.rfc-editor.org/rfc/rfc8831));

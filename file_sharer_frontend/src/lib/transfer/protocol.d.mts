@@ -1,4 +1,5 @@
 export const VERSION:number, CHUNK:number, CHECKSUM_BLOCK:number, CHECKSUM_ALGORITHM:string, WINDOW_CHUNKS:number, WINDOW_BYTES:number, MAX_RAM:number, ZERO:string;
+export function selectChunkSize(maxMessageSize?:number):number;
 export function check(ok:unknown,message?:string):asserts ok;
 export function safeName(name:string):string;
 export function manifest(items:unknown):TransferFile[];
@@ -22,7 +23,8 @@ export class Transfer {
  preparing?:(progress?:ChecksumProgress)=>void;end?:(reason:string)=>void;error?:(error:Error,fatal?:boolean)=>void;cancel?:()=>void;pause?:(paused:boolean)=>void;
  complete?:(file:TransferFile)=>void;sent?:(file:TransferFile)=>void;
  progress?:(index:number,bytes:number,total:number)=>void;
- },timeout?:number,windowChunks?:number);
+ chunkSize?:(bytes:number)=>void;
+ },timeout?:number,windowChunks?:number,getSendLimit?:()=>number|undefined);
  receiving:{file:TransferFile;sink:Sink;offset:number}|null;
  sending:{file:TransferFile;controller:AbortController}|null;
  emit(message:Record<string,unknown>):void;

@@ -37,6 +37,7 @@ export default function DownloadPage() {
     consumeReceivedFile,
     progress,
     checksumProgresses,
+    transferChunkSize,
     isPaused,
     speedBytesPerSec,
     etaSeconds,
@@ -160,6 +161,9 @@ export default function DownloadPage() {
         <div className="mb-6">
           <TransferStatus kind={statusKind} message={status}
             retry={canRetryConnection ? retryConnection : undefined} />
+          {transferChunkSize !== null && (
+            <p className="text-xs text-gray-500">File chunk size: {transferChunkSize / 1024} KiB</p>
+          )}
         </div>
 
         {storageFallbackIndex !== null && (

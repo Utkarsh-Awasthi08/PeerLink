@@ -104,7 +104,7 @@ test('receiver keeps finished checksum duration after the download and resets it
   dc.input({v:protocol.VERSION,type:'preparing',id,checksumProgress:{checkedBytes:0,elapsedMs:0,complete:false}});await flush();
   assert.equal(h.hook.checksumProgresses[id].complete,false);assert.equal(h.hook.progress,0);
   dc.input({v:protocol.VERSION,type:'preparing',id,checksumProgress:{checkedBytes:0,elapsedMs:125,complete:true}});
-  dc.input({v:protocol.VERSION,type:'metadata',id,name:file.name,size:0,offset:0,algorithm:protocol.CHECKSUM_ALGORITHM,prefixHash:protocol.ZERO});
+  dc.input({v:protocol.VERSION,type:'metadata',id,name:file.name,size:0,offset:0,algorithm:protocol.CHECKSUM_ALGORITHM,prefixHash:protocol.ZERO,chunkSize:protocol.CHUNK});
   dc.input({v:protocol.VERSION,type:'eof',id,checksum:protocol.ZERO});await flush();
   assert.equal(h.hook.statusKind,'complete');assert.equal(h.hook.checksumProgresses[id].complete,true);
   assert.equal(h.hook.checksumProgresses[id].elapsedMs,125);

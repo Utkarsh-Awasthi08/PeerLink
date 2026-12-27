@@ -71,7 +71,7 @@ test('memory cancellation discards buffered bytes',async()=>{
  await sink.write(new Uint8Array(5).buffer);await sink.abort();
  await sink.close();assert.equal(result.size,0);
 });
-test('v5 disk checkpoints resume only matching algorithm and aligned offset; old partial records restart',async()=>{
+test('v6 disk checkpoints resume only matching algorithm and aligned offset; old partial records restart',async()=>{
  const originalWorker=Object.getOwnPropertyDescriptor(globalThis,'Worker');
  const originalStorage=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
  const id='a'.repeat(32),size=2*CHECKSUM_BLOCK+17,hash='1'.repeat(64);
@@ -90,9 +90,9 @@ test('v5 disk checkpoints resume only matching algorithm and aligned offset; old
   getItem:()=>JSON.stringify(value),setItem:(_,v)=>{value=JSON.parse(v);},removeItem:()=>{value=null;}
  },configurable:true});
  try{
-  value={offset:CHECKSUM_BLOCK,hash,size,time:Date.now()};
+  value={offset:CHECKSUM_BLOCK,hash,size,time:Date.now(),algorithm:"sha256-chain-1m-v1"};
   let sink=await diskSink(id,size,()=>{});
-  assert.equal(workerPath,'/opfs-sync-writer-v5.worker.js');
+  assert.equal(workerPath,'/opfs-sync-writer-v6.worker.js');
   assert.equal(init.offset,0);assert.equal(init.hash,ZERO);
   const buffer=new ArrayBuffer(CHUNK);
   await sink.write(buffer);assert.equal(transferred,true);assert.equal(buffer.byteLength,0);

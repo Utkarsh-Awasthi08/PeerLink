@@ -1,6 +1,6 @@
-// Protocol v5: check disk contents in 1 MiB blocks, matching the sender.
+// Protocol v6: check disk contents in 4 MiB blocks, matching the sender.
 // A serialized RPC queue and flush-before-ACK keep the worker queue bounded.
-const CHECKSUM_BLOCK=1024*1024;
+const CHECKSUM_BLOCK=4*1024*1024;
 let handle=null, offset=0;
 let queue=Promise.resolve();
 async function storedHash(length) {

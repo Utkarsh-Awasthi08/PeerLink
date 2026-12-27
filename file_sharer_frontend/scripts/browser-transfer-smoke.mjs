@@ -22,12 +22,12 @@ const jsFiles=new Map([
  ['/storagePolicy.mjs','src/lib/transfer/storagePolicy.mjs'],
  ['/storage.js','src/lib/transfer/storage.ts'],
  ['/webrtc.js','src/lib/peer/webrtc.ts'],
- ['/opfs-sync-writer-v5.worker.js','public/opfs-sync-writer-v5.worker.js'],
+ ['/opfs-sync-writer-v6.worker.js','public/opfs-sync-writer-v6.worker.js'],
 ]);
 let resolve,reject;
 const result=new Promise((res,rej)=>{resolve=res;reject=rej;});
 const page=String.raw`<!DOCTYPE html><meta charset="utf-8"><title>PeerLink local transfer smoke</title><pre id="status">Running actual WebRTC and OPFS transfer…</pre><script type="module">
-import {Transfer,CHUNK,WINDOW_BYTES} from './protocol.mjs';
+import {Transfer,CHUNK,CHECKSUM_BLOCK,WINDOW_CHUNKS} from './protocol.mjs';
 import {diskSink} from './storage.js';
 import {WebRtcPeer} from './webrtc.js';
 const assert=(value,message)=>{if(!value)throw Error(message);};
@@ -49,12 +49,12 @@ try {
    dc2=await received;await Promise.all([opened(dc1),opened(dc2)]);
  })()]);
  dc1.binaryType=dc2.binaryType='arraybuffer';
- const size=4*1024*1024+17;
+ const size=2*CHECKSUM_BLOCK+17;
  const bytes=new Uint8Array(size);for(let i=0;i<size;i++)bytes[i]=i%251;
  const source=new Blob([bytes]),file={id:'a'.repeat(32),name:'test.bin',index:0,size};
  const digest=async blob=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer()))).join(',');
  const expected=await digest(source);
- let saved=false,sent=0,ack=0,peak=0;
+ let saved=false,sent=0,ack=0,peak=0,chunkSize=0;
  const sink=await diskSink(file.id,size,async savedFile=>{
    assert(savedFile.size===size,'Wrong saved file length');
    assert(await digest(savedFile)===expected,'Saved file digest mismatch');
@@ -66,10 +66,10 @@ try {
  a=new Transfer(data=>{
    if(typeof data!=='string'){
      sent+=data.byteLength;peak=Math.max(peak,sent-ack);
-     assert(sent-ack<=WINDOW_BYTES,'Exceeded sender window');
+     assert(sent-ack<=chunkSize*WINDOW_CHUNKS,'Exceeded sender window');
    }
    dc1.send(data);
- },{request:req=>void a.sendFile(file,source,req).catch(reject),sent:resolve,error:reject});
+ },{request:req=>void a.sendFile(file,source,req).catch(reject),sent:resolve,error:reject,chunkSize:bytes=>{chunkSize=bytes;}},undefined,undefined,()=>sender.maxMessageSize);
  b=new Transfer(data=>dc2.send(data),{error:reject});
  dc1.onmessage=e=>{
    if(typeof e.data==='string'){const msg=JSON.parse(e.data);if(msg.type==='ack')ack=msg.offset;}
@@ -80,12 +80,12 @@ try {
  const start=performance.now();
  await b.receive(file,sink);await done;
  assert(saved && ack===size && sent===size,'Transfer did not finish and verify');
- assert(peak>CHUNK && peak<=WINDOW_BYTES,'Multiple chunks were not observed');
+ assert(chunkSize<=CHUNK && peak>chunkSize && peak<=chunkSize*WINDOW_CHUNKS,'Multiple chunks were not observed');
  const elapsed=performance.now()-start;
  // Only the test's own randomly scoped localhost staging file is removed.
  const stage=await (await navigator.storage.getDirectory()).getDirectoryHandle('peerlink-transfers');
  await stage.removeEntry(file.id);
- const status={ok:true,size,peakOutstanding:peak,elapsedMs:Math.round(elapsed),verified:saved};
+ const status={ok:true,size,peakOutstanding:peak,chunkSize,elapsedMs:Math.round(elapsed),verified:saved};
  document.getElementById('status').textContent=JSON.stringify(status,null,2);
  await fetch('/result',{method:'POST',body:JSON.stringify(status)});
 }catch(e){

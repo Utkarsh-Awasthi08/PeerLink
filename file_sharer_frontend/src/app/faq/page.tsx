@@ -12,7 +12,7 @@ const FAQS = [
   },
   {
     q: 'Why is the transfer speed lower than my internet speed?',
-    a: `The sender can keep up to 16 chunks (1 MiB) in flight and sends more as the receiver acknowledges each committed 64 KiB chunk. Network latency, encryption, browser buffers, disk speed, source checksum calculation and final verification all affect throughput. A local network may reduce latency, but there is no guaranteed speed. TURN is not provisioned by default, and some restrictive networks may prevent a connection.`,
+    a: `The sender can keep up to 16 chunks (4 MiB with 256 KiB chunks) in flight and sends more as the receiver acknowledges each committed chunk. Connections with smaller WebRTC message limits automatically use smaller chunks. Network latency, encryption, browser buffers, disk speed, source checksum calculation and final verification all affect throughput. A local network may reduce latency, but there is no guaranteed speed. TURN is not provisioned by default, and some restrictive networks may prevent a connection.`,
   },
   {
     q: 'Is there a maximum file size?',

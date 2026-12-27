@@ -20,7 +20,7 @@ function worker(maxWrite=17) {
  const self={postMessage:m=>{replies.get(m.rpc)(m);}};
  const context=vm.createContext({self,navigator:{storage:{getDirectory:async()=>({getDirectoryHandle:async()=>dir})}},
    Uint8Array,crypto:webcrypto,Error,String,Array});
- vm.runInContext(readFileSync(new URL('../public/opfs-sync-writer-v5.worker.js',import.meta.url),'utf8'),context);
+ vm.runInContext(readFileSync(new URL('../public/opfs-sync-writer-v6.worker.js',import.meta.url),'utf8'),context);
  let serial=0;
  return {get bytes(){return bytes;},get flushed(){return flushed;},get closed(){return closed;},
   rpc(type,extra={}){const rpc=++serial;return new Promise(resolve=>{replies.set(rpc,resolve);self.onmessage({data:{type,rpc,id:'a'.repeat(32),offset:0,hash:ZERO,...extra}});});}};

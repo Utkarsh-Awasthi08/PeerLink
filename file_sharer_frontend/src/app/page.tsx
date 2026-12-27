@@ -221,6 +221,9 @@ export default function Home() {
                   <div className="space-y-4">
                     <TransferStatus kind={sender.statusKind} message={sender.status}
                       retry={sender.canRetryConnection ? sender.retryConnection : undefined} />
+                    {sender.transferChunkSize !== null && (
+                      <p className="text-xs text-gray-500">File chunk size: {sender.transferChunkSize / 1024} KiB</p>
+                    )}
 
                     {Object.keys(sender.fileProgresses).length > 0 && (
                       <ul className="space-y-2">

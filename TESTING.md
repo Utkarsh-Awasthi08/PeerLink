@@ -56,8 +56,9 @@ No live browser or real Redis integration result is claimed by the automated tes
 ## Explicit limits and tradeoffs
 
 The earlier v3 protocol used one 64 KiB chunk in flight. v4 introduced up to
-16 chunks (1 MiB) awaiting acknowledgement; v5 preserves that sliding window.
-The v5 checksum is a versioned SHA-256 chain over fixed 1 MiB blocks, not the conventional
+16 chunks (1 MiB) awaiting acknowledgement; v6 preserves the 16-chunk window
+with up to 4 MiB outstanding. The v6 checksum is a versioned SHA-256 chain
+over fixed 4 MiB blocks, not the conventional
 SHA-256 digest printed by shasum. It checks bytes against the sender's source; it is not
 an independent authenticity check of a malicious sender.
 
@@ -409,7 +410,7 @@ the same invite; the sender must not silently rotate it. Explicitly choosing
 kick and refresh must still produce a new code. Repeat on separate networks
 if available; without TURN, some network pairs cannot establish a direct path.
 
-## v5: Streaming checksum, source reads and duration
+## Historical v5: Streaming checksum, source reads and duration
 
 The sender reads one 1 MiB block, hashes it once, then sends its bytes as at most
 sixteen 64 KiB messages. Each disk write is acknowledged after flushing. The
@@ -492,3 +493,42 @@ WASM is deliberately benchmark-only until real mobile results justify a switch.
   These numbers are not Android Chrome measurements or a transfer speed claim.
 - Physical mobile, real large-file disk usage and production cross-device
   resume remain manual acceptance checks.
+
+
+## v6: 4 MiB checksum blocks, up to 256 KiB file chunks
+
+- Sender reads and hashes one 4 MiB block, then sends its bytes in up to sixteen
+  256 KiB messages. The receiver acknowledges every successfully written chunk,
+  and persists the checkpoint at 4 MiB boundaries or the final partial block.
+- The sender checks its negotiated SCTP message limit: it uses the largest
+  supported aligned chunk size (256, 128, 64, 32 or 16 KiB), with 64 KiB when
+  the limit is unavailable. The receiver validates the size from v6 metadata
+  and its queue/window bounds shrink with smaller messages. The control-message
+  limits remain unchanged.
+- Both browsers show the selected file chunk size in the transfer status area.
+  The diagnostic now compares native 64 KiB, 1 MiB and 4 MiB with WASM 4 MiB.
+- Refresh both browsers after deployment. v5 and older wire/checkpoint formats
+  are incompatible; old partials start again. Interruption within a v6 block
+  can require replaying up to 4 MiB, and a reconnect may choose a different
+  aligned network chunk size without changing the checksum algorithm.
+
+For real-device testing, use the same local video and Wi-Fi in both directions,
+then a larger file. Note the displayed chunk size, checksum duration, typical
+download speed, time from Get through verified save, and browser memory if
+available. Repeat with the connection interrupted mid-file, and with pause
+and cancel. Verify the saved file's SHA-256 independently. Repeat the checksum
+benchmark on the same phone using the previous 1 MiB versus current 4 MiB
+rows. A lower read-plus-hash duration does not necessarily mean faster WebRTC.
+
+Local v6 verification: 88 written frontend tests passed and the production
+Next.js build succeeded. Regular Chrome transferred and independently verified
+8,388,625 bytes using actual 262,144-byte messages and the v6 OPFS worker.
+Peak unacknowledged bytes were 4,194,304; smoke elapsed time was 1,101 ms
+including simulated per-write delays (not a throughput benchmark). The headless
+Chrome launch was unavailable, so the regular browser was used.
+
+Local Node benchmark, 22 MiB synthetic source, three rounds (median):
+native 64 KiB 29.41 ms; native 1 MiB 18.03 ms; native 4 MiB 20.97 ms;
+incremental WASM 4 MiB 82.35 ms. Matching 4 MiB checksums. Larger
+blocks were not faster than 1 MiB on this run; mobile performance and real
+cross-device speed remain to be measured.

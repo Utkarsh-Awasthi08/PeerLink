@@ -23,6 +23,8 @@ export class WebRtcPeer {
 
   constructor(private readonly events: Events) {}
 
+  get maxMessageSize() { return this.peer?.sctp?.maxMessageSize; }
+
   get hasPeer() { return this.peer !== null; }
 
   private create() {
