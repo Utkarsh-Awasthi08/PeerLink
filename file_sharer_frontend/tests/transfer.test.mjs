@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {Transfer,VERSION,WINDOW_CHUNKS,WINDOW_BYTES,CHUNK,ZERO,chain,checksum,manifest,safeName,bounded} from '../src/lib/transfer/protocol.mjs';
+import {Transfer,VERSION,WINDOW_CHUNKS,WINDOW_BYTES,CHUNK,CHECKSUM_BLOCK,CHECKSUM_ALGORITHM,ZERO,chain,checksum,manifest,safeName,bounded} from '../src/lib/transfer/protocol.mjs';
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-const until=async f=>{for(let i=0;i<100;i++){if(f())return;await sleep(5);}throw Error('Test condition timed out');};
+const until=async(f,attempts=100)=>{for(let i=0;i<attempts;i++){if(f())return;await sleep(5);}throw Error('Test condition timed out');};
 const file={id:'a'.repeat(32),index:0,name:'example.bin',size:CHUNK*2+7};
 function sink(offset=0,hash=ZERO) {
  return {offset,hash,bytes:[],committed:offset,closed:false,discarded:false,
@@ -40,6 +40,56 @@ test('SHA256 chain agrees with independent Node crypto and covers empty files',a
  assert.equal(await chain(ZERO,chunk),expected);
  assert.equal(await checksum(new Blob([])),ZERO);
 });
+test('source is read once in 1 MiB blocks; streaming starts before the second block finishes hashing',async()=>{
+ const p=pair({size:CHECKSUM_BLOCK*2+17}),senderProgress=[],receiverProgress=[],reads=[];
+ let releaseSecond;
+ const slowSource={size:p.blob.size,slice(...args){
+  const part=p.blob.slice(...args);
+  reads.push(args);
+  return {async arrayBuffer(){if(args[0]===0)await sleep(550);
+   if(args[0]===CHECKSUM_BLOCK)await new Promise(r=>releaseSecond=r);return part.arrayBuffer();}};
+ }};
+ p.a.cb.request=req=>{p.a.task=p.a.sendFile(p.item,slowSource,req);};
+ p.a.cb.preparing=progress=>senderProgress.push(progress);
+ p.b.cb.preparing=progress=>receiverProgress.push(progress);
+ try{
+  await p.b.receive(p.item,p.out);await until(()=>p.a.task);
+  await until(()=>releaseSecond,300);
+  assert.equal(p.sent,CHECKSUM_BLOCK);assert.equal(p.done,false);
+  assert.equal(reads.length,2);assert.ok(senderProgress.some(x=>x.checkedBytes===CHECKSUM_BLOCK && !x.complete));
+  releaseSecond();await p.a.task;
+  assert.equal(p.done,true);
+  assert.deepEqual(reads,[[0,CHECKSUM_BLOCK],[CHECKSUM_BLOCK,2*CHECKSUM_BLOCK],[2*CHECKSUM_BLOCK,p.item.size]]);
+  assert.deepEqual(receiverProgress,senderProgress);
+  assert.equal(senderProgress[0].checkedBytes,0);
+  assert.ok(senderProgress.some(x=>x.checkedBytes>0 && x.checkedBytes<p.item.size && !x.complete));
+  const last=senderProgress.at(-1);
+  assert.equal(last.complete,true);assert.equal(last.checkedBytes,p.item.size);
+  assert.equal(last.totalBytes,p.item.size);assert.ok(last.elapsedMs>=500);
+  assert.equal(p.out.digest,await checksum(p.blob));
+ }finally{releaseSecond?.();p.close();}
+});
+test('empty file reports completed checksum even without any binary chunks',async()=>{
+ const p=pair({size:0}),progress=[];
+ p.b.cb.preparing=value=>progress.push(value);
+ try{
+  await p.b.receive(p.item,p.out);await until(()=>p.done);
+  assert.equal(p.sent,0);assert.equal(progress[0].complete,false);
+  assert.equal(progress.at(-1).complete,true);assert.equal(progress.at(-1).totalBytes,0);
+ }finally{p.close();}
+});
+test('cancel during source checksum never reports completed progress or sends file bytes',async()=>{
+ const p=pair(),progress=[];
+ let release;
+ const pending=new Promise(resolve=>{release=resolve;});
+ p.a.cb.request=req=>{p.a.task=p.a.sendFile(p.item,{size:p.blob.size,slice(){return {arrayBuffer:()=>pending};}},req).catch(e=>e);};
+ p.b.cb.preparing=value=>progress.push(value);
+ try{
+  await p.b.receive(p.item,p.out);await until(()=>progress.length);
+  await p.b.cancel();assert.match((await p.a.task).message,/cancelled/);
+  assert.equal(p.sent,0);assert.equal(progress.some(x=>x.complete),false);
+ }finally{release(new ArrayBuffer(CHUNK));p.close();}
+});
 test('reject dangerous names, negative sizes, duplicate ids, and destination collisions',()=>{
  for(const name of ['../secret','a/b','a\\b','CON','x\0.txt','a.'])assert.throws(()=>safeName(name));
  assert.throws(()=>manifest([{...file,size:-1}]));
@@ -69,7 +119,7 @@ test('slow receiver fills the 16-chunk window, never sends early ACK, and slides
   // A completed write frees exactly one chunk of sender credit.
   const first=unlock;unlock=null;first();
   await until(()=>unlock && p.sent===WINDOW_BYTES+CHUNK);
-  assert.deepEqual(p.acks,[CHUNK]);assert.equal(p.out.committed,CHUNK);
+  assert.deepEqual(p.acks,[CHUNK]);assert.equal(p.out.committed,0,'Partial checksum block is not a resume checkpoint');
   blocked=false;unlock();await until(()=>p.done);
   assert.equal(p.peak,WINDOW_BYTES);assert.equal(p.sent,p.item.size);
   assert.equal(p.out.committed,p.item.size);assert.equal(p.out.closed,true);
@@ -92,24 +142,26 @@ test('short transfer EOF is rejected before closing destination',async()=>{
  try{
   await receiver.receive(file,out);
   receiver.input(JSON.stringify({v:VERSION,type:'metadata',id:file.id,name:file.name,size:file.size,
-   offset:0,algorithm:'sha256-chain-64k-v1',checksum:ZERO}));
-  receiver.input(JSON.stringify({v:VERSION,type:'eof',id:file.id}));
+   offset:0,algorithm:CHECKSUM_ALGORITHM,prefixHash:ZERO}));
+  receiver.input(JSON.stringify({v:VERSION,type:'eof',id:file.id,checksum:ZERO}));
   await until(()=>receiver.error);assert.equal(out.closed,false);assert.equal(out.discarded,true);
  }finally{receiver.close();}
 });
 test('resume starts at committed offset, validates prefix and sends only remainder',async()=>{
- const blob=new Blob([new Uint8Array(file.size).map((_,i)=>i%251)]);
- const prefix=await chain(ZERO,await blob.slice(0,CHUNK).arrayBuffer());
- const p=pair({offset:CHUNK,hash:prefix});
+ const size=CHECKSUM_BLOCK+CHUNK+7;
+ const blob=new Blob([new Uint8Array(size).map((_,i)=>i%251)]);
+ const prefix=await checksum(blob.slice(0,CHECKSUM_BLOCK));
+ const p=pair({offset:CHECKSUM_BLOCK,hash:prefix,size});
  try{
-  await p.b.receive(file,p.out);await until(()=>p.done);
-  assert.equal(p.sent,file.size-CHUNK);assert.equal(p.out.closed,true);
+  await p.b.receive(p.item,p.out);await until(()=>p.done);
+  assert.equal(p.sent,size-CHECKSUM_BLOCK);assert.equal(p.out.closed,true);
+  assert.equal(p.out.digest,await checksum(blob));
  }finally{p.close();}
 });
 test('wrong resume checkpoint is refused',async()=>{
- const p=pair({offset:CHUNK,hash:ZERO});
+ const p=pair({offset:CHECKSUM_BLOCK,hash:ZERO,size:CHECKSUM_BLOCK+7});
  try{
-  await p.b.receive(file,p.out);await until(()=>p.error);
+  await p.b.receive(p.item,p.out);await until(()=>p.error);
   assert.match(p.error.message,/checkpoint/);assert.equal(p.sent,0);
  }finally{p.close();}
 });
@@ -147,13 +199,14 @@ test('connection interruption preserves the last committed checkpoint for a new 
  const original=first.out.write.bind(first.out);
  let count=0;
  first.out.write=async data=>{
-   if(++count===2)await new Promise(resolve=>hold=resolve);
+   if(++count===CHECKSUM_BLOCK/CHUNK+2)await new Promise(resolve=>hold=resolve);
    await original(data);
  };
  try{
    await first.b.receive(first.item,first.out);
    await until(()=>hold && first.sent>=WINDOW_BYTES);
-   assert.equal(first.out.committed,CHUNK);
+   assert.equal(first.out.committed,CHECKSUM_BLOCK);
+   assert.ok(first.acks.at(-1)>first.out.committed,'Bytes past the checkpoint can be acknowledged but will be replayed');
    const offset=first.out.committed,hash=first.out.digest;
    first.b.close();
    await first.b.finishReceive(false,true);
@@ -164,7 +217,7 @@ test('connection interruption preserves the last committed checkpoint for a new 
    try{
      await second.b.receive(second.item,second.out);await until(()=>second.done);
      assert.equal(second.sent,size-offset);
-     assert.deepEqual(Buffer.concat([...first.out.bytes.slice(0,1),...second.out.bytes].map(b=>Buffer.from(b))),Buffer.from(await second.blob.arrayBuffer()));
+     assert.deepEqual(Buffer.concat([...first.out.bytes.slice(0,offset/CHUNK),...second.out.bytes].map(b=>Buffer.from(b))),Buffer.from(await second.blob.arrayBuffer()));
      assert.equal(second.out.closed,true);
    }finally{second.close();}
  }finally{first.close();}
@@ -180,9 +233,9 @@ test('intentional session end bypasses queued disk work and is acknowledged imme
 });
 test('receiver can advertise a smaller window; sender obeys it',async()=>{
  const p=pair({size:CHUNK*6+3,windowChunks:2});let release;
- const original=p.out.checkpoint.bind(p.out);
+ const original=p.out.write.bind(p.out);
  let blocked=true;
- p.out.checkpoint=async(n,h)=>{if(blocked)await new Promise(r=>release=r);await original(n,h);};
+ p.out.write=async(data)=>{if(blocked)await new Promise(r=>release=r);await original(data);};
  try{
   await p.b.receive(p.item,p.out);
   await until(()=>release && p.sent===2*CHUNK);
@@ -200,7 +253,7 @@ test('receiver rejects a seventeenth queued chunk while disk is stalled',async()
  try{
   await receiver.receive(item,out);
   receiver.input(JSON.stringify({v:VERSION,type:'metadata',id:item.id,name:item.name,size:item.size,
-   offset:0,algorithm:'sha256-chain-64k-v1',checksum:ZERO}));
+   offset:0,algorithm:CHECKSUM_ALGORITHM,prefixHash:ZERO}));
   for(let n=0;n<WINDOW_CHUNKS;n++)receiver.input(new ArrayBuffer(CHUNK));
   await until(()=>release);
   assert.equal(receiver.queuedBinaryBytes,WINDOW_BYTES);
@@ -294,7 +347,7 @@ test('old protocol version is rejected before processing a manifest',async()=>{
  let manifest=false,error,fatal;
  const receiver=new Transfer(()=>{}, {manifest:()=>manifest=true,error:(e,f)=>{error=e;fatal=f;}});
  try{
-  receiver.input(JSON.stringify({v:3,type:'manifest',files:[file]}));
+  receiver.input(JSON.stringify({v:4,type:'manifest',files:[file]}));
   await until(()=>error);
   assert.match(error.message,/Unsupported transfer protocol/);
   assert.equal(fatal,true);assert.equal(manifest,false);assert.equal(receiver.controller.signal.aborted,true);
@@ -340,4 +393,73 @@ test('invalid receiver window cannot cause sender to emit file bytes',async()=>{
     {id:item.id,index:item.index,offset:0,hash:ZERO,windowChunks}),/Invalid transfer request/);
   }finally{sender.close();}
  }
+});
+
+test('1 MiB chain matches independent crypto across complete and partial blocks',async()=>{
+ const raw=Buffer.alloc(CHECKSUM_BLOCK*2+17,0xa5);
+ let expected=Buffer.alloc(32);
+ for(let offset=0;offset<raw.length;offset+=CHECKSUM_BLOCK)
+   expected=createHash('sha256').update(expected).update(raw.subarray(offset,offset+CHECKSUM_BLOCK)).digest();
+ assert.equal(await checksum(new Blob([raw])),expected.toString('hex'));
+});
+test('the final ACK of a block waits for its durable checkpoint',async()=>{
+ const p=pair({size:CHECKSUM_BLOCK+CHUNK,windowChunks:2});
+ let unlock;
+ const original=p.out.checkpoint.bind(p.out);
+ p.out.checkpoint=async(n,h)=>{
+   if(n===CHECKSUM_BLOCK)await new Promise(r=>unlock=r);
+   await original(n,h);
+ };
+ try{
+  await p.b.receive(p.item,p.out);await until(()=>unlock);
+  assert.equal(p.acks.at(-1),CHECKSUM_BLOCK-CHUNK);
+  assert.equal(p.out.committed,0);
+  assert.ok(p.peak<=2*CHUNK);
+  assert.equal(p.b.receiving.block.byteLength,CHECKSUM_BLOCK);
+  unlock();await until(()=>p.done);
+  assert.equal(p.out.committed,p.item.size);
+ }finally{unlock?.();p.close();}
+});
+test('disk writers may detach incoming network buffers without affecting validation or ACK offsets',async()=>{
+ const p=pair({size:CHECKSUM_BLOCK+17});
+ p.out.write=async data=>p.out.bytes.push(new Uint8Array(structuredClone(data,{transfer:[data]})));
+ try{
+  await p.b.receive(p.item,p.out);await until(()=>p.done);
+  assert.equal(p.acks.at(-1),p.item.size);
+  assert.equal(p.out.digest,await checksum(p.blob));
+  assert.deepEqual(Buffer.concat(p.out.bytes.map(b=>Buffer.from(b))),Buffer.from(await p.blob.arrayBuffer()));
+ }finally{p.close();}
+});
+test('mid-block checkpoints are rejected; a fully received short tail can resume without replay',async()=>{
+ const p=pair({size:CHECKSUM_BLOCK+17});
+ try{
+  const invalid=sink(CHUNK,ZERO);
+  await assert.rejects(p.b.receive(p.item,invalid),/checkpoint/);
+  await assert.rejects(p.a.sendFile(p.item,p.blob,{...p.item,offset:CHUNK,hash:ZERO,windowChunks:16}),/checkpoint/);
+  const digest=await checksum(p.blob);
+  const restored=sink(p.item.size,digest);
+  await p.b.receive(p.item,restored);await until(()=>p.done);
+  assert.equal(p.sent,0);assert.equal(restored.closed,true);
+ }finally{p.close();}
+});
+test('a virtual 1.5 GiB source never reads ahead beyond the bounded window plus one hash block',async()=>{
+ const p=pair({size:0,windowChunks:2});
+ const item={...p.item,size:1536*CHECKSUM_BLOCK};
+ const reads=[];let unlock;
+ const source={size:item.size,slice(start,end){
+  reads.push([start,end]);
+  return {arrayBuffer:async()=>new ArrayBuffer(end-start)};
+ }};
+ p.out.write=async()=>{await new Promise(r=>unlock=r);};
+ p.a.cb.request=r=>{p.a.task=p.a.sendFile(item,source,r).catch(e=>e);};
+ try{
+  await p.b.receive(item,p.out);await until(()=>unlock && p.sent===2*CHUNK);
+  await sleep(30);
+  assert.deepEqual(reads,[[0,CHECKSUM_BLOCK]]);
+  assert.equal(p.b.receiving.block.byteLength,CHECKSUM_BLOCK);
+  assert.equal(p.b.queuedBinaryBytes,2*CHUNK);
+  assert.ok(p.peak<=2*CHUNK);
+  await p.b.cancel();assert.match((await p.a.task).message,/cancelled/);
+  assert.equal(p.out.discarded,true);
+ }finally{unlock?.();p.close();}
 });

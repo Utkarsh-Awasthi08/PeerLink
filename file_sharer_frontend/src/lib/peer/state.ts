@@ -1,4 +1,4 @@
-import type { TransferFile } from '@/lib/transfer/protocol.mjs';
+import type { ChecksumProgress, TransferFile } from '@/lib/transfer/protocol.mjs';
 
 export type Role = 'sender' | 'receiver';
 export type StatusKind = 'idle' | 'connecting' | 'waiting' | 'ready' | 'preparing'
@@ -18,6 +18,7 @@ export interface PeerState {
   canRetryConnection: boolean;
   progress: number;
   fileProgresses: Record<number, number>;
+  checksumProgresses: Record<string, ChecksumProgress>;
   isPaused: boolean;
   speedBytesPerSec: number;
   etaSeconds: number | null;
@@ -38,7 +39,7 @@ export interface PeerState {
 function initial(code?: string): PeerState {
   return {
     code: code || null, status: 'Idle', statusKind: 'idle', canRetryConnection: false,
-    progress: 0, fileProgresses: {}, isPaused: false, speedBytesPerSec: 0, etaSeconds: null,
+    progress: 0, fileProgresses: {}, checksumProgresses: {}, isPaused: false, speedBytesPerSec: 0, etaSeconds: null,
     isPeerConnected: false, manifest: [], downloadingIndex: null, isStreaming: false,
     queuedFiles: new Set(), completedFiles: new Set(), receivedFile: null,
     cancelledTransferVersion: 0, storageFallbackIndex: null, downloadDirectoryName: null,

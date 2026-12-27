@@ -146,6 +146,17 @@ test('progress bar has a label and bounded paused value, without per-chunk live 
  assert.equal(normalizedProgress(NaN),0);
  assert.equal(normalizedProgress(-4),0);
 });
+test('checksum display distinguishes source preparation from transfer and retains the completed duration',()=>{
+ const {load}=createLoader();
+ const Checksum=load('@/components/ChecksumStatus').default;
+ const progress={checkedBytes:25,totalBytes:100,elapsedMs:2345,complete:false};
+ const active=renderToStaticMarkup(createElement(Checksum,{name:'video.mov',progress}));
+ assert.match(active,/25%.*2\.35s checking/);
+ assert.match(active,/aria-label="Source checksum for video.mov"/);
+ const finished=renderToStaticMarkup(createElement(Checksum,{name:'video.mov',progress:{...progress,checkedBytes:100,complete:true}}));
+ assert.match(finished,/Source checksum finished/);assert.match(finished,/2\.35s/);
+ assert.doesNotMatch(finished,/role="progressbar"/);
+});
 test('Next config has no file proxy rewrites, retains invite privacy headers and rejects production localhost',async()=>{
  const configPath=fileURLToPath(new URL('../next.config.ts',import.meta.url));
  const process={env:{NEXT_PUBLIC_WS_URL:'ws://localhost:8080/signaling',NEXT_PUBLIC_APP_URL:'http://localhost:3000'}};

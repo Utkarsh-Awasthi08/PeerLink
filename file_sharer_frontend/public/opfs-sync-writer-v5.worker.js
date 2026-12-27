@@ -1,10 +1,12 @@
+// Protocol v5: check disk contents in 1 MiB blocks, matching the sender.
 // A serialized RPC queue and flush-before-ACK keep the worker queue bounded.
+const CHECKSUM_BLOCK=1024*1024;
 let handle=null, offset=0;
 let queue=Promise.resolve();
 async function storedHash(length) {
   let hash=new Uint8Array(32);
-  for(let at=0;at<length;at+=65536){
-    const data=new Uint8Array(Math.min(65536,length-at));
+  for(let at=0;at<length;at+=CHECKSUM_BLOCK){
+    const data=new Uint8Array(Math.min(CHECKSUM_BLOCK,length-at));
     let read=0;
     while(read<data.length){const n=handle.read(data.subarray(read),{at:at+read});if(!n)throw Error('Short read');read+=n;}
     const input=new Uint8Array(32+data.length);input.set(hash);input.set(data,32);

@@ -1,4 +1,4 @@
-// The actual v4 protocol with one versus sixteen advertised chunks.
+// The actual v5 protocol with one versus sixteen advertised chunks.
 // Simulated ordered delivery with a fixed per-direction delay; no real network,
 // browser, filesystem or bandwidth cap. Timings are illustrative, not field results.
 import { performance } from 'node:perf_hooks';

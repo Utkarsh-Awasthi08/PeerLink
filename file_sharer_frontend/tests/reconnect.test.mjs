@@ -95,6 +95,22 @@ test('Get on an open receiver does not reconnect on signaling error or stale neg
   assert.equal(h.hook.status.includes('Retrying'),false);
  }finally{await h.cleanup();}
 });
+test('receiver keeps finished checksum duration after the download and resets it on a new request',async()=>{
+ const h=harness();
+ try{
+  const dc=await h.connected(),id='a'.repeat(32),file={id,index:0,name:'empty.bin',size:0};
+  dc.input({v:protocol.VERSION,type:'manifest',files:[file]});await flush();
+  await h.hook.requestFile(0);
+  dc.input({v:protocol.VERSION,type:'preparing',id,checksumProgress:{checkedBytes:0,elapsedMs:0,complete:false}});await flush();
+  assert.equal(h.hook.checksumProgresses[id].complete,false);assert.equal(h.hook.progress,0);
+  dc.input({v:protocol.VERSION,type:'preparing',id,checksumProgress:{checkedBytes:0,elapsedMs:125,complete:true}});
+  dc.input({v:protocol.VERSION,type:'metadata',id,name:file.name,size:0,offset:0,algorithm:protocol.CHECKSUM_ALGORITHM,prefixHash:protocol.ZERO});
+  dc.input({v:protocol.VERSION,type:'eof',id,checksum:protocol.ZERO});await flush();
+  assert.equal(h.hook.statusKind,'complete');assert.equal(h.hook.checksumProgresses[id].complete,true);
+  assert.equal(h.hook.checksumProgresses[id].elapsedMs,125);
+  await h.hook.requestFile(0);assert.equal(h.hook.checksumProgresses[id],undefined);
+ }finally{await h.cleanup();}
+});
 test('sender kick cancels a pending retry and stale timer cannot revive receiver',async()=>{
  const h=harness();
  try{

@@ -22,7 +22,7 @@ const jsFiles=new Map([
  ['/storagePolicy.mjs','src/lib/transfer/storagePolicy.mjs'],
  ['/storage.js','src/lib/transfer/storage.ts'],
  ['/webrtc.js','src/lib/peer/webrtc.ts'],
- ['/opfs-sync-writer.worker.js','public/opfs-sync-writer.worker.js'],
+ ['/opfs-sync-writer-v5.worker.js','public/opfs-sync-writer-v5.worker.js'],
 ]);
 let resolve,reject;
 const result=new Promise((res,rej)=>{resolve=res;reject=rej;});

@@ -9,21 +9,27 @@ Production backend: https://peerlink-backend-fl6p.onrender.com
 
 The receiver sees a validated manifest and chooses files individually or through a
 sequential download queue. Files have stable random transfer IDs for the sender tab's
-lifetime. The v4 data protocol keeps 64 KiB messages and allows up to 16 chunks (1 MiB)
+lifetime. The v5 data protocol keeps 64 KiB messages and allows up to 16 chunks (1 MiB)
 in flight. The receiver advertises its window (1–16 chunks) and returns credit
-only after a successful write, flush and checkpoint (the RAM path acknowledges
-after buffering the bytes). The sender replaces acknowledged chunks as space
+only after a successful write and flush (the RAM path acknowledges after buffering
+the bytes). At each 1 MiB checksum boundary or EOF, credit also waits for the
+resume checkpoint to be recorded. The sender replaces acknowledged chunks as space
 becomes available; it cannot send more than the advertised window. Sender
 completion requires the receiver's verified completion acknowledgement.
 
-The sender announces the file size and a bounded-memory SHA-256 chain checksum before
-sending bytes. This is a versioned chain over chunks, not the conventional SHA-256
-file digest. The receiver checks size, checksum and the staged bytes on disk before
-exporting the result. EOF alone never signifies success.
+The sender announces the file size and checksum algorithm, then reads and hashes
+one 1 MiB source block at a time as it transfers the same bytes in 64 KiB frames.
+New transfers do not pre-scan the file. The final SHA-256 chain digest accompanies EOF;
+this is a versioned chain over 1 MiB blocks, not the conventional SHA-256 file digest.
+Both peers display source read/hash progress separately from transfer progress.
+The receiver checks size, checksum and the staged bytes on disk before exporting
+the result. EOF alone never signifies success.
 
 Disk downloads use a dedicated OPFS worker. The receiver can resume from a flushed,
 verified checkpoint after a network interruption or receiver reload, while the sender
-tab and staged source remain available. Cancel discards the active partial; temporary
+tab and staged source remain available. A resume validates the committed source
+prefix before sending more bytes; an interrupted partial checksum block is replayed.
+Cancel discards the active partial; temporary
 connection loss preserves it. A selected folder is used only after verification; otherwise the verified staged
 file is handed to the browser download UI. The browser can still block the save.
 Folder uploads are flattened to individual files, and duplicate destination names
@@ -47,13 +53,14 @@ These values describe the code, not benchmark results or capacity guarantees.
 
 | Setting | Current behavior |
 | --- | --- |
-| Transfer protocol | v4, 64 KiB messages; receiver advertises 1–16 chunks (default 16, 1 MiB unacknowledged file bytes). Sliding window enforces credit independently of WebRTC buffers. |
+| Transfer protocol | v5, 64 KiB messages; receiver advertises 1–16 chunks (default 16, 1 MiB unacknowledged file bytes). Sliding window enforces credit independently of WebRTC buffers. |
+| Checksum and source reads | 1 MiB blocks; one source block is read and hashed at a time, with a bounded receiver hash block. Native Web Crypto SHA-256 chain; final digest sent at EOF. |
 | Application receive queue | Up to 1 MiB / 16 binary frames by default, plus at most 192 KiB estimated / 64 control frames. Individual binary frames limited to 64 KiB and text to 66 KiB estimated (two bytes per code unit). These are application queues, not total browser RAM. |
 | Manifest | Up to 2,000 entries and 30,000 serialized characters, whichever is reached first; names up to 180 code units before normalization |
 | Memory downloads | 32 MiB default when OPFS API is absent; explicit fallback up to 64 MiB for eligible storage-open errors |
-| Storage/ACK/idle deadlines | 30 seconds per bounded operation or receive inactivity, excluding sender pause; source hashing sends preparation updates about every 5 seconds |
+| Storage/ACK/idle deadlines | 30 seconds per bounded operation or receive inactivity, excluding sender pause; source checksum progress reports at the start, first new block, about every 0.5 seconds when hashing advances, and completion |
 | Final verification/export | Outer receiver finalization and sender completion ACK each have a 30-second deadline; selected-folder pipe has a separate 120-second internal timeout, **not** a 120-second end-to-end guarantee |
-| Partial checkpoints | Eligible for resume for 24 hours; browser storage eviction may remove them earlier |
+| Partial checkpoints | v5 checkpoints at 1 MiB boundaries or EOF; eligible for resume for 24 hours; browser storage eviction may remove them earlier |
 | Signaling join / negotiation | 20 seconds / 30 seconds |
 | Reconnect attempts | Four retries, after 1, 2, 4, 8 seconds; manual retry resets the budget |
 | Signaling heartbeat / server idle | 30 seconds / 180 seconds of inactivity |
@@ -78,7 +85,7 @@ The React hook is a thin adapter to a session controller. Modules under
 | `wakeLock.ts`, `state.ts`, `errors.ts` | Transfer resources, typed UI state and actionable failure messages |
 
 The wire protocol remains in `src/lib/transfer/protocol.mjs`, storage sinks in
-`src/lib/transfer/storage.ts`, and the disk I/O worker in `public/opfs-sync-writer.worker.js`.
+`src/lib/transfer/storage.ts`, and the disk I/O worker in `public/opfs-sync-writer-v5.worker.js`.
 The Next.js configuration does not proxy upload/download requests: file bytes
 travel on the WebRTC data channel, not through the frontend or signaling server.
 The UI exposes polite status updates, assertive errors, labelled progress bars,
@@ -148,9 +155,15 @@ NEXT_PUBLIC_WS_URL=wss://peerlink-backend-fl6p.onrender.com/signaling
 ```
 Public values are compiled into the frontend and need a rebuild after changes.
 
-Refresh **both** sender and receiver tabs after deploying v4; earlier wire versions
-are incompatible and receive an actionable refresh message. The signaling backend,
-64 KiB checksum chain and persisted checkpoint format are unchanged by v4.
+Refresh **both** sender and receiver tabs after deploying v5; earlier wire versions
+are incompatible and receive an actionable refresh message. Old v4 partial files
+cannot resume under the new checksum format and start from zero. The signaling
+backend is unchanged.
+
+For device-local checksum comparisons, open [/checksum-benchmark](https://p2p-peer-link.vercel.app/checksum-benchmark) after deployment.
+The diagnostic compares the previous 64 KiB native chain, current 1 MiB native chain
+and an incremental WASM implementation of the same 1 MiB chain. It never uploads the
+selected file. WASM is not used in production transfers.
 
 WebRTC data channels use encrypted DTLS transport ([RFC 8831](https://www.rfc-editor.org/rfc/rfc8831));
 the service does not independently verify the human identity of each peer or provide

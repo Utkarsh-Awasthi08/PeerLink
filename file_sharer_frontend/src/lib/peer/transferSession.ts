@@ -46,7 +46,8 @@ export class TransferSession {
     this.busy = false;
     this.paused = false;
     this.wake.release();
-    this.store.update({ downloadingIndex: null, isStreaming: false, isPaused: false, speedBytesPerSec: 0, etaSeconds: null });
+    const checksumProgresses = Object.fromEntries(Object.entries(this.store.getSnapshot().checksumProgresses).filter(([, p]) => p.complete));
+    this.store.update({ downloadingIndex: null, isStreaming: false, isPaused: false, speedBytesPerSec: 0, etaSeconds: null, checksumProgresses });
   }
 
   clearResume() { this.resumeId = null; }
@@ -80,11 +81,11 @@ export class TransferSession {
   }
 
   resetPeerProgress() {
-    this.store.update({ progress: 0, fileProgresses: {}, queuedFiles: new Set(), completedFiles: new Set(), storageFallbackIndex: null });
+    this.store.update({ progress: 0, fileProgresses: {}, checksumProgresses: {}, queuedFiles: new Set(), completedFiles: new Set(), storageFallbackIndex: null });
   }
 
   clearManifest() {
-    this.store.update({ manifest: [], storageFallbackIndex: null });
+    this.store.update({ manifest: [], checksumProgresses: {}, storageFallbackIndex: null });
   }
 
   clearSharedFiles() {
@@ -167,7 +168,7 @@ export class TransferSession {
         completed.delete(file.index);
         this.store.update({ queuedFiles: queued, completedFiles: completed, isStreaming: true, progress: 0,
           fileProgresses: { ...this.store.getSnapshot().fileProgresses, [file.index]: 0 } });
-        this.store.status('preparing', 'Checking source file before sending…');
+        this.store.status('preparing', request.offset ? 'Checking the saved source prefix…' : 'Preparing the first checksum block…');
         void engine.sendFile(file, source, request, () => this.paused).catch(error => {
           if (!current() || this.operation !== operation) return;
           try { engine.emit({ type: 'cancel', id: file.id }); } catch {}
@@ -230,8 +231,15 @@ export class TransferSession {
         this.events.cancelled();
         this.store.status('cancelled', this.role === 'sender' ? 'Transfer cancelled by receiver. Waiting for another file request.' : 'Transfer cancelled by peer. Choose Get to download again.');
       },
-      preparing: () => {
-        if (current()) this.store.status('preparing', 'Sender is checking the file before transfer…');
+      preparing: progress => {
+        if (!current() || !this.operation) return;
+        if (progress) this.store.update({ checksumProgresses: {
+          ...this.store.getSnapshot().checksumProgresses, [this.operation.file.id]: progress,
+        } });
+        const snapshot = this.store.getSnapshot();
+        if (!snapshot.isPaused && snapshot.statusKind === 'preparing') this.store.status('preparing', progress?.complete
+          ? 'Source checksum complete. Waiting for transfer…' : this.role === 'sender'
+            ? 'Preparing checksum blocks…' : 'Sender is preparing checksum blocks…');
       },
       end: () => { if (current() && this.role === 'receiver') this.events.ended(); },
       pause: value => {
@@ -259,6 +267,9 @@ export class TransferSession {
 
   private beginOperation(file: TransferFile) {
     this.endOperation(false);
+    const checksumProgresses = { ...this.store.getSnapshot().checksumProgresses };
+    delete checksumProgresses[file.id];
+    this.store.update({ checksumProgresses });
     this.operation = { controller: new AbortController(), file, preserve: false };
     this.busy = true;
     this.paused = false;
@@ -300,7 +311,8 @@ export class TransferSession {
       registered = engine.receiving?.sink === sink;
       await receiving;
       if (!current()) return false;
-      this.store.status('transferring', sink.offset ? 'Resuming saved download…' : 'Receiving file…');
+      if (this.store.getSnapshot().statusKind === 'preparing' && !this.store.getSnapshot().checksumProgresses[file.id])
+        this.store.status('preparing', sink.offset ? 'Checking the saved source prefix…' : 'Waiting for the first checksum block…');
       return true;
     } catch (error) {
       try {

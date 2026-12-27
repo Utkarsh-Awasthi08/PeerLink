@@ -55,10 +55,9 @@ No live browser or real Redis integration result is claimed by the automated tes
 
 ## Explicit limits and tradeoffs
 
-The earlier v3 protocol used one 64 KiB chunk in flight. The v4 protocol allows
-up to 16 chunks (1 MiB) awaiting acknowledgement while preserving bounded storage;
-see the v4 tests and benchmark procedure below.
-The checksum is a versioned SHA-256 chain over fixed 64 KiB chunks, not the conventional
+The earlier v3 protocol used one 64 KiB chunk in flight. v4 introduced up to
+16 chunks (1 MiB) awaiting acknowledgement; v5 preserves that sliding window.
+The v5 checksum is a versioned SHA-256 chain over fixed 1 MiB blocks, not the conventional
 SHA-256 digest printed by shasum. It checks bytes against the sender's source; it is not
 an independent authenticity check of a malicious sender.
 
@@ -409,3 +408,87 @@ small file, then a video. Briefly interrupt the receiver's network and retry
 the same invite; the sender must not silently rotate it. Explicitly choosing
 kick and refresh must still produce a new code. Repeat on separate networks
 if available; without TURN, some network pairs cannot establish a direct path.
+
+## v5: Streaming checksum, source reads and duration
+
+The sender reads one 1 MiB block, hashes it once, then sends its bytes as at most
+sixteen 64 KiB messages. Each disk write is acknowledged after flushing. The
+frame completing a checksum block is acknowledged only after its checkpoint
+is persisted. A fresh transfer starts without a whole-file pre-scan. On
+reconnect, the existing source and disk prefix must independently match the
+saved digest; uncheckpointed partial data is truncated and replayed. Older
+checkpoint formats restart from zero. Refresh both peers when deploying v5.
+
+Both peers show the sender's source checksum progress concurrently with transfer
+progress. The duration accumulates time spent reading and hashing source blocks
+(including local processing delays), excluding time waiting between blocks for
+network credit or pause. The progress updates at start, first new block, about
+every half-second as blocks finish, and completion (including empty files).
+Final receiver disk verification is separate and still subject to the existing
+30-second finalization/export deadline. The final digest authenticates transmitted
+bytes against the sender's computed checksum, not an independently supplied hash.
+
+### Automated regression coverage
+
+Run `cd file_sharer_frontend && npm test`. In addition to the existing suite:
+- Independent Node SHA-256 chain comparison over full blocks and a short tail.
+- Exactly one 1 MiB source read per block; first data is transmitted while the
+  next source block is still pending.
+- Cancellation during source reads, window waits, and benchmark runs.
+- A virtual 1.5 GiB source verifies bounded read-ahead and receiver buffering
+  while the destination is stalled; this does not allocate a 1.5 GiB file or
+  measure actual browser process memory.
+- Receiver writes can transfer buffer ownership to the OPFS worker without
+  copying; the last ACK of a block waits for its durable checkpoint.
+- Resume refuses mid-block or incorrect hashes, accepts a complete short tail,
+  replays uncheckpointed bytes and verifies the resumed result.
+- The worker truncates uncheckpointed bytes and detects corruption across
+  checksum block boundaries.
+- Native and incremental WASM results agree for the same 1 MiB chain.
+
+### Compare native and WASM on a phone
+
+After deployment, visit
+https://p2p-peer-link.vercel.app/checksum-benchmark on Android Chrome and macOS
+Safari. Keep the browser foregrounded, choose the same locally stored 22 MB
+video (then a larger file), and select **Run 3 rounds**. The page shows median
+read-plus-hash duration and MiB/s for the old native 64 KiB, current native 1 MiB
+and incremental WASM 1 MiB methods. WASM initialization is reported separately;
+the 64 KiB chain has different block boundaries, so only the two 1 MiB digests
+must match. The benchmark rotates method order and transfers no file bytes.
+
+On a development machine run `node scripts/benchmark-checksum.mjs` from
+`file_sharer_frontend` for a synthetic 22 MiB input, or pass a file path.
+The benchmark is a local comparison, not a network throughput measurement.
+WASM is deliberately benchmark-only until real mobile results justify a switch.
+
+### Manual transfer acceptance
+
+1. Refresh both peers after deployment. On the same Wi-Fi share the 22 MB file
+   Mac-to-phone, then phone-to-Mac. Record checksum duration and total time from
+   Get to verified save. Repeat for a 1.5 GB locally stored file with disk mode
+   and adequate free space. The transfer should progress while checksum advances.
+2. Interrupt the network after several MiB, reconnect the original sender tab,
+   and verify resume starts at a 1 MiB checkpoint; any trailing uncheckpointed
+   bytes may be resent. Cancel and try again; the new download must start cleanly.
+3. Compare source and saved file with `shasum -a 256 "/path/to/file"` (or an
+   equivalent local SHA-256 tool). Check that both digests match.
+4. Observe browser memory for a sustained large disk-mode transfer using
+   browser/OS profiling; distinguish the application buffers from total process
+   memory, OS caching, and native WebRTC buffers. RAM-mode downloads deliberately
+   store the file in memory. A slow mobile disk may still take time to verify or
+   export after transfer completes.
+
+### Local v5 verification results (development Mac)
+
+- Frontend: 83 written tests passed; production Next.js build succeeded.
+- Regular Chrome smoke: 4,194,321 bytes saved and independently verified via
+  an actual WebRTC channel and the v5 OPFS worker; peak outstanding 1,048,576
+  bytes, 547 ms including simulated disk delays. Safari was not retested
+  because its available window was locked.
+- Node benchmark, 22 MiB synthetic source, three rounds (median):
+  native 64 KiB 28.34 ms; native 1 MiB 16.75 ms; incremental WASM 1 MiB
+  72.46 ms. Matching 1 MiB checksums; WASM initialization 5.22 ms.
+  These numbers are not Android Chrome measurements or a transfer speed claim.
+- Physical mobile, real large-file disk usage and production cross-device
+  resume remain manual acceptance checks.

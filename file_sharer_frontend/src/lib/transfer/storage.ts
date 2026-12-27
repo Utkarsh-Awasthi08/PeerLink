@@ -1,4 +1,4 @@
-import { bounded, CHUNK, MAX_RAM, ZERO, check } from './protocol.mjs';
+import { bounded, CHECKSUM_ALGORITHM, MAX_RAM, ZERO, check, validCheckpoint } from './protocol.mjs';
 import {StorageUnavailableError, OPT_IN_RAM_LIMIT} from './storagePolicy.mjs';
 
 export type Checkpoint = {offset:number; hash:string};
@@ -14,12 +14,11 @@ export async function diskSink(id:string,size:number,onDone:(file:File)=>void|Pr
   let cp:Checkpoint={offset:0,hash:ZERO};
   try {
     const value=JSON.parse(localStorage.getItem(key)||'null');
-    if(value && value.size===size && Date.now()-value.time<86400000 && value.offset<=size
-      && Number.isSafeInteger(value.offset) && value.offset>=0
-      && (value.offset%CHUNK===0 || value.offset===size) && /^[a-f0-9]{64}$/.test(value.hash)) cp=value;
+    if(value && value.algorithm===CHECKSUM_ALGORITHM && value.size===size && Date.now()-value.time<86400000
+      && validCheckpoint(value.offset,size,value.hash)) cp={offset:value.offset,hash:value.hash};
   } catch {}
   let worker:Worker;
-  try {worker=new Worker('/opfs-sync-writer.worker.js');}
+  try {worker=new Worker('/opfs-sync-writer-v5.worker.js');}
   catch(error){throw new StorageUnavailableError('start-worker',error);}
   let serial=0;
   const pending=new Map<number,{resolve:(value:unknown)=>void;reject:(reason:Error)=>void}>();
@@ -50,10 +49,11 @@ export async function diskSink(id:string,size:number,onDone:(file:File)=>void|Pr
   const stop=()=>{worker.terminate(); for(const p of pending.values())p.reject(new Error('Storage closed'));pending.clear();};
   return {
     ...cp,
-    async write(data){await rpc('write',data.slice(0));},
+    async write(data){await rpc('write',data);},
     async checkpoint(offset,hash){
       // A storage failure must not advance the acknowledged checkpoint.
-      localStorage.setItem(key,JSON.stringify({offset,hash,size,time:Date.now()}));
+      check(validCheckpoint(offset,size,hash) && offset>=cp.offset,'Invalid checksum checkpoint');
+      localStorage.setItem(key,JSON.stringify({offset,hash,size,time:Date.now(),algorithm:CHECKSUM_ALGORITHM}));
       cp={offset,hash};
     },
     async close(){

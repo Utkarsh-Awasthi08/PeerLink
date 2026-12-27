@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePeerLink } from '@/hooks/usePeerLink';
 import TransferStats from '@/components/TransferStats';
 import TransferStatus from '@/components/TransferStatus';
+import ChecksumStatus from '@/components/ChecksumStatus';
 import { requestBrowserDownload } from '@/lib/peer/browserDownload';
 import toast from 'react-hot-toast';
 import { FiShield, FiLock, FiDownload, FiFile, FiClock, FiX, FiFolder } from 'react-icons/fi';
@@ -35,6 +36,7 @@ export default function DownloadPage() {
     retryConnection,
     consumeReceivedFile,
     progress,
+    checksumProgresses,
     isPaused,
     speedBytesPerSec,
     etaSeconds,
@@ -316,6 +318,7 @@ export default function DownloadPage() {
                         />
                       </div>
                     )}
+                    <ChecksumStatus progress={checksumProgresses[file.id]} name={file.name} />
                   </li>
                 );
               })}

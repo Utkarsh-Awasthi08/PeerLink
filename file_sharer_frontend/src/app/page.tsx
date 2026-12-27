@@ -3,6 +3,7 @@
 import { useEffect, useRef } from 'react';
 import TransferStatus from '@/components/TransferStatus';
 import ProgressBar from '@/components/ProgressBar';
+import ChecksumStatus from '@/components/ChecksumStatus';
 import TransferPath from '@/components/TransferPath';
 import FileUpload from '@/components/FileUpload';
 import FileDownload from '@/components/FileDownload';
@@ -233,13 +234,14 @@ export default function Home() {
                                 ) : sender.queuedFiles.has(i) ? (
                                   <span className="flex items-center gap-1 text-amber-600 font-semibold"><FiClock className="w-3 h-3" /> Next requested</span>
                                 ) : (
-                                  <span className="text-gray-400">{sender.fileProgresses[i] ?? 0}%</span>
+                                  <span className="text-gray-400">{sender.fileProgresses[i] ?? 0}% sent</span>
                                 )}
                               </span>
                             </div>
                             <ProgressBar progress={sender.fileProgresses[i] ?? 0} label={`Sending ${file.name}`}
                               paused={sender.isPaused && !sender.completedFiles.has(i)} trackClass="h-1.5 bg-gray-200"
                               barClass={sender.completedFiles.has(i) ? 'bg-emerald-500' : sender.queuedFiles.has(i) ? 'bg-amber-400' : 'bg-blue-500'} />
+                            <ChecksumStatus progress={sender.checksumProgresses[sender.manifest[i]?.id]} name={file.name} />
                           </li>
                         ))}
                       </ul>

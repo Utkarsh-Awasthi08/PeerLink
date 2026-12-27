@@ -1,8 +1,10 @@
-// Protocol v4: receiver-advertised bounded sliding window of 64 KiB chunks.
-// SHA-256 chain provides bounded-memory
-// whole-file verification: H(n) = SHA256(H(n-1) || chunk(n)), H(0) = 32 zero bytes.
-export const VERSION = 4;
+// Protocol v5: 64 KiB wire frames, 1 MiB checksum blocks and resume checkpoints.
+// SHA-256 chain: H(n) = SHA256(H(n-1) || block(n)), H(0) = 32 zero bytes.
+// The sender hashes the same block it sends; the final digest travels with EOF.
+export const VERSION = 5;
 export const CHUNK = 64 * 1024;
+export const CHECKSUM_BLOCK = 1024 * 1024;
+export const CHECKSUM_ALGORITHM = 'sha256-chain-1m-v1';
 export const WINDOW_CHUNKS = 16;
 export const WINDOW_BYTES = CHUNK * WINDOW_CHUNKS;
 const CONTROL_QUEUE_BYTES = 3 * CHUNK;
@@ -31,12 +33,26 @@ export function manifest(items) {
     return {id:f.id, index:f.index, name, size:f.size};
   });
 }
+const validHash = value => typeof value==='string' && /^[a-f0-9]{64}$/.test(value);
+export function validCheckpoint(offset,size,hash) {
+  return Number.isSafeInteger(offset) && offset>=0 && offset<=size &&
+    (offset%CHECKSUM_BLOCK===0 || offset===size) && validHash(hash) && (offset!==0 || hash===ZERO);
+}
+export function hashBytes(previous) {
+  check(validHash(previous),'Invalid checksum');
+  const bytes=new Uint8Array(32);
+  for(let i=0;i<32;i++)bytes[i]=parseInt(previous.slice(i*2,i*2+2),16);
+  return bytes;
+}
+export const hashHex = bytes => Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+export async function chainBytes(previous,bytes) {
+  check(previous instanceof Uint8Array && previous.byteLength===32,'Invalid checksum');
+  const input=new Uint8Array(32+bytes.byteLength);
+  input.set(previous);input.set(bytes instanceof Uint8Array?bytes:new Uint8Array(bytes),32);
+  return new Uint8Array(await crypto.subtle.digest('SHA-256',input));
+}
 export async function chain(previous, bytes) {
-  check(/^[a-f0-9]{64}$/.test(previous));
-  const input = new Uint8Array(32 + bytes.byteLength);
-  for (let i=0;i<32;i++) input[i] = parseInt(previous.slice(i*2,i*2+2),16);
-  input.set(new Uint8Array(bytes),32);
-  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',input)), b=>b.toString(16).padStart(2,'0')).join('');
+  return hashHex(await chainBytes(hashBytes(previous),bytes));
 }
 export function bounded(promise, signal, ms = 30000) {
   return new Promise((resolve,reject) => {
@@ -55,12 +71,12 @@ export function bounded(promise, signal, ms = 30000) {
   });
 }
 export async function checksum(file, signal, progress = ()=>{}) {
-  let hash=ZERO;
-  for(let offset=0;offset<file.size;offset+=CHUNK) {
-    const bytes=await bounded(file.slice(offset,offset+CHUNK).arrayBuffer(),signal);
-    hash=await bounded(chain(hash,bytes),signal); progress(offset+bytes.byteLength);
+  let hash=new Uint8Array(32);
+  for(let offset=0;offset<file.size;offset+=CHECKSUM_BLOCK) {
+    const bytes=await bounded(file.slice(offset,offset+CHECKSUM_BLOCK).arrayBuffer(),signal);
+    hash=await bounded(chainBytes(hash,bytes),signal); progress(offset+bytes.byteLength);
   }
-  return hash;
+  return hashHex(hash);
 }
 
 /** Testable transport independent of React, WebRTC, and browser disk APIs.
@@ -96,11 +112,13 @@ export class Transfer {
   async receive(file,sink) {
     cancelled(this.controller.signal);
     check(!this.receiving && !this.sending && !this.draining && !this.receiveCleanup,'Another transfer is active');
+    const offset=sink.offset??0,hash=sink.hash??ZERO;
+    check(validCheckpoint(offset,file.size,hash),'Invalid resume checkpoint');
     const controller=new AbortController();
     const off=()=>controller.abort(); this.controller.signal.addEventListener('abort',off,{once:true});
-    const state={file,sink,controller,offset:sink.offset||0,hash:sink.hash||ZERO,off,cancelled:false};
+    const state={file,sink,controller,offset,hash:hashBytes(hash),block:null,off,cancelled:false};
     this.receiving=state; this.remotePaused=false; this.touch();
-    this.emit({type:'request',id:file.id,index:file.index,offset:state.offset,hash:state.hash,windowChunks:this.windowChunks});
+    this.emit({type:'request',id:file.id,index:file.index,offset,hash,windowChunks:this.windowChunks});
   }
   touch() {
     clearTimeout(this.idleTimer);
@@ -223,16 +241,25 @@ export class Transfer {
     cancelled(signal);
     if(typeof data!=='string') {
       if(receiver?.cancelled || this.draining)return;
-      const r=this.receiving; check(r && r===receiver && r.expected,'Unexpected binary chunk');
+      const r=this.receiving; check(r && r===receiver && r.metadataReceived,'Unexpected binary chunk');
       this.touch();
       const expectedLength=Math.min(CHUNK,r.file.size-r.offset);
       check(data.byteLength===expectedLength && expectedLength>0,'Invalid chunk size');
-      const hash=await bounded(chain(r.hash,data),r.controller.signal,this.timeout);
+      if(!r.block)r.block=new Uint8Array(Math.min(CHECKSUM_BLOCK,r.file.size-r.offset));
+      const withinBlock=r.offset%CHECKSUM_BLOCK;
+      r.block.set(new Uint8Array(data),withinBlock);
+      // Disk sinks may transfer ownership of the frame to a worker.
+      const frameLength=data.byteLength,nextOffset=r.offset+frameLength;
       await bounded(r.sink.write(data),r.controller.signal,this.timeout);
-      // Checkpoint must finish before acknowledging; never acknowledge pending disk writes.
-      await bounded(r.sink.checkpoint(r.offset+data.byteLength,hash),r.controller.signal,this.timeout);
+      // ACK each completed disk write. Persist resumable hashes only at full
+      // checksum boundaries (or EOF); an interrupted partial block is replayed.
+      if(withinBlock+frameLength===r.block.length){
+        const hash=await bounded(chainBytes(r.hash,r.block),r.controller.signal,this.timeout);
+        await bounded(r.sink.checkpoint(nextOffset,hashHex(hash)),r.controller.signal,this.timeout);
+        r.hash=hash;r.block=null;
+      }
       cancelled(r.controller.signal);
-      r.offset+=data.byteLength; r.hash=hash;
+      r.offset=nextOffset;
       this.cb.progress?.(r.file.index,r.offset,r.file.size);
       release();
       this.emit({type:'ack',id:r.file.id,offset:r.offset});
@@ -293,15 +320,26 @@ export class Transfer {
     if(this.draining?.id===m.id || (receiver?.cancelled && receiver.file.id===m.id))return;
     const r=this.receiving;
     check(r && m.id===r.file.id,'Unsolicited transfer');
-    if(m.type==='preparing') { this.touch(); this.cb.preparing?.(); return; }
+    if(m.type==='preparing') {
+      this.touch();
+      const p=m.checksumProgress;
+      check(p && Number.isSafeInteger(p.checkedBytes) && p.checkedBytes>=0 && p.checkedBytes<=r.file.size
+        && Number.isSafeInteger(p.elapsedMs) && p.elapsedMs>=0 && typeof p.complete==='boolean'
+        && (!p.complete || p.checkedBytes===r.file.size),'Invalid checksum progress');
+      check(!r.checksumProgress || (!r.checksumProgress.complete && p.checkedBytes>=r.checksumProgress.checkedBytes
+        && p.elapsedMs>=r.checksumProgress.elapsedMs),'Invalid checksum progress order');
+      r.checksumProgress={checkedBytes:p.checkedBytes,totalBytes:r.file.size,elapsedMs:p.elapsedMs,complete:p.complete};
+      this.cb.preparing?.(r.checksumProgress); return;
+    }
     if(m.type==='metadata') {
-      check(m.size===r.file.size && m.name===r.file.name && m.offset===r.offset
-        && /^[a-f0-9]{64}$/.test(m.checksum) && m.algorithm==='sha256-chain-64k-v1');
-      this.touch(); r.expected=m.checksum;
+      check(!r.metadataReceived && m.size===r.file.size && m.name===r.file.name && m.offset===r.offset
+        && m.prefixHash===hashHex(r.hash) && m.algorithm===CHECKSUM_ALGORITHM,'Invalid transfer metadata');
+      this.touch(); r.metadataReceived=true;
       this.emit({type:'ready',id:r.file.id,offset:r.offset}); return;
     }
     if(m.type==='eof') {
-      check(r.expected && r.offset===r.file.size && r.hash===r.expected,'File integrity check failed');
+      check(r.metadataReceived && r.offset===r.file.size && !r.block && validHash(m.checksum)
+        && hashHex(r.hash)===m.checksum,'File integrity check failed');
       const file=r.file;
       await this.finishReceive(true);
       this.emit({type:'complete',id:file.id,offset:file.size});
@@ -319,47 +357,69 @@ export class Transfer {
       done:new Promise(resolve=>done=resolve)};
     this.sending=state;
     try {
-      check(request.id===file.id && request.index===file.index && Number.isSafeInteger(request.offset)
-        && request.offset>=0 && request.offset<=file.size && blob.size===file.size
-        && (request.offset%CHUNK===0 || request.offset===file.size) && validWindow(request.windowChunks),'Invalid transfer request');
+      check(request.id===file.id && request.index===file.index && blob.size===file.size
+        && validCheckpoint(request.offset,file.size,request.hash) && validWindow(request.windowChunks),'Invalid transfer request or resume checkpoint');
       const windowBytes=request.windowChunks*CHUNK;
-      let hash=ZERO, prefix=ZERO;
-      // Hash the original file in bounded chunks; also validate the receiver's resume prefix.
-      let lastPreparing=0;
-      for(let n=0;n<blob.size;n+=CHUNK) {
+      let hash=new Uint8Array(32), readHashMs=0;
+      let lastPreparing=performance.now();
+      const reportPreparing=(checkedBytes,complete=false)=>{
+        const progress={checkedBytes,totalBytes:blob.size,elapsedMs:Math.round(readHashMs),complete};
+        this.cb.preparing?.(progress);
+        this.emit({type:'preparing',id:file.id,checksumProgress:progress});
+        lastPreparing=performance.now();
+      };
+      const readBlock=async(offset,length)=>{
         cancelled(signal);
-        if(Date.now()-lastPreparing>5000){this.emit({type:'preparing',id:file.id});lastPreparing=Date.now();}
-        hash=await bounded(chain(hash,await bounded(blob.slice(n,n+CHUNK).arrayBuffer(),signal,this.timeout)),signal,this.timeout);
-        if(n+Math.min(CHUNK,blob.size-n)===request.offset) prefix=hash;
+        const started=performance.now();
+        const bytes=await bounded(blob.slice(offset,offset+length).arrayBuffer(),signal,this.timeout);
+        check(bytes.byteLength===length,'Source file size mismatch');
+        hash=await bounded(chainBytes(hash,bytes),signal,this.timeout);
+        readHashMs+=performance.now()-started;
+        cancelled(signal);
+        return bytes;
+      };
+      const waitUnpaused=async()=>{
+        while(paused())await bounded(new Promise(resolve=>setTimeout(resolve,100)),signal,this.timeout);
+        cancelled(signal);
+      };
+      reportPreparing(0);
+      // Only a resumed transfer must check its existing prefix up front.
+      for(let n=0;n<request.offset;n+=CHECKSUM_BLOCK){
+        const length=Math.min(CHECKSUM_BLOCK,request.offset-n);
+        await waitUnpaused();await readBlock(n,length);
+        if(performance.now()-lastPreparing>=500 && n+length<blob.size)reportPreparing(n+length);
       }
-      check(request.hash===prefix,'Resume checkpoint does not match source');
-      cancelled(signal);
+      check(request.hash===hashHex(hash),'Resume checkpoint does not match source');
+      if(request.offset===file.size)reportPreparing(file.size,true);
       state.phase='ready';
       await this.wait('ready',()=>this.emit({type:'metadata',id:file.id,name:file.name,size:file.size,
-        offset:request.offset,algorithm:'sha256-chain-64k-v1',checksum:hash}),signal);
+        offset:request.offset,algorithm:CHECKSUM_ALGORITHM,prefixHash:request.hash}),signal);
       state.phase='streaming';
-      while(state.ackedOffset<file.size) {
-        cancelled(signal);
-        const offset=state.sentOffset;
-        const length=Math.min(CHUNK,file.size-offset);
-        if(length>0 && offset-state.ackedOffset+length<=windowBytes) {
-          while(paused()) await bounded(new Promise(resolve=>setTimeout(resolve,100)),signal,this.timeout);
-          const bytes=await bounded(blob.slice(offset,offset+length).arrayBuffer(),signal,this.timeout);
-          check(bytes.byteLength===length,'Source file size mismatch');
-          while(paused()) await bounded(new Promise(resolve=>setTimeout(resolve,100)),signal,this.timeout);
+      for(let n=request.offset;n<blob.size;n+=CHECKSUM_BLOCK){
+        await waitUnpaused();
+        const length=Math.min(CHECKSUM_BLOCK,blob.size-n);
+        // Read and hash once, then send the very same bytes as 64 KiB frames.
+        // Source buffering stays at one block even if the receive window is small.
+        const block=await readBlock(n,length);
+        if(n===request.offset || n+length===blob.size || performance.now()-lastPreparing>=500)
+          reportPreparing(n+length,n+length===blob.size);
+        for(let at=0;at<length;at+=CHUNK){
+          const frameLength=Math.min(CHUNK,length-at);
+          await waitUnpaused();
+          while(state.sentOffset-state.ackedOffset+frameLength>windowBytes){
+            await this.wait('ack',()=>{},signal);
+            await waitUnpaused();
+          }
           cancelled(signal);
-          // Reserve credit before sending: an ACK may arrive while reading the next chunk.
-          state.sentOffset=offset+bytes.byteLength;
-          this.send(bytes);
-        }else{
-          // No room (or all bytes sent). Each valid ACK frees credit; wait
-          // only when necessary, and never finish until every byte is committed.
-          await this.wait('ack',()=>{},signal);
+          state.sentOffset+=frameLength;
+          this.send(block.slice(at,at+frameLength));
         }
       }
+      // Never send EOF until every frame has been written and acknowledged.
+      while(state.ackedOffset<file.size)await this.wait('ack',()=>{},signal);
       cancelled(signal);
       state.phase='complete';
-      await this.wait('complete',()=>this.emit({type:'eof',id:file.id}),signal);
+      await this.wait('complete',()=>this.emit({type:'eof',id:file.id,checksum:hashHex(hash)}),signal);
       cancelled(signal);
       this.cb.sent?.(file);
     } finally {
