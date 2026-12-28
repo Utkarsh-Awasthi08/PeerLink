@@ -103,11 +103,20 @@ join rate limits restrict abuse. File names, counts, sizes, IDs and duplicate ma
 are checked before files are offered or written.
 
 A live signaling socket sends a heartbeat every 30 seconds. Each heartbeat renews only
-its own room claim (15-minute safety TTL) and connection lease (210-second TTL). There is no absolute five-minute expiry:
+its own room claim and private reconnect token (15-minute safety TTL), and its
+connection lease (210-second TTL). There is no absolute five-minute expiry:
 the backend closes sockets after three minutes without activity. Closing a live sender
-releases its room; browser suspension can expire it. Network reconnection makes up to
-four attempts with 1, 2, 4 and 8-second delays. Lost Pub/Sub messages are recovered by a
-fresh bounded negotiation, not replayed blindly.
+releases its room claim; browser suspension can expire it. Each joined tab owns a
+random 128-bit reconnect token (only its hash and attempt number are stored in Redis).
+A reconnect with the same token and a newer attempt can replace a stale WebSocket,
+including when switching Wi-Fi to mobile data. Stale sockets cannot renew, relay or
+release the replacement claim. A new participant cannot evict an occupied slot using
+only the invite code. Token state expires after 15 minutes without renewal and is
+revoked on an explicit kick. Tokens live only in the current tab, not across page reloads.
+Continuous ICE disconnection for five seconds or an immediate ICE failure triggers a
+fresh negotiation; short recoverable disruptions keep the existing connection.
+Network reconnection makes up to four attempts with 1, 2, 4 and 8-second delays.
+Lost Pub/Sub messages are recovered by a fresh bounded negotiation, not replayed blindly.
 
 Redis subscription startup runs independently of HTTP startup and retries every ten
 seconds. /live only checks HTTP liveness; /ready (also /health) checks a background
@@ -225,5 +234,9 @@ is confirmed. If confirmation times out, retry the connection manually.
 
 A live data channel clears the negotiation timer. Signaling-only errors do not restart
 an open receiver data channel or replace transfer progress with a reconnecting message.
-Abrupt process termination or loss of both notification paths can still look like a
-network interruption because no intentional departure signal can be delivered.
+A receiver whose reconnect claim was revoked by a sender kick stops retrying even
+if it missed the kick notification. Abrupt process termination or loss of both
+notification paths can still look like a network interruption because no intentional
+departure signal can be delivered. Deploy the compatible backend before the new
+frontend (old clients may join the new backend, but old backends reject the new
+join payload); refresh both browser tabs once after deployment.

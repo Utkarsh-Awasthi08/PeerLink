@@ -13,32 +13,55 @@ public class RoomRegistry {
     private static final String PREFIX = "peerlink:v2:";
     private static final String LEASE_SECONDS = "900";
 
-    private static final DefaultRedisScript<Long> CLAIM_SENDER = new DefaultRedisScript<>("""
-            if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
-            redis.call('DEL', KEYS[2])
+    // Token state is separate from socket ownership. All four keys share a hash slot.
+    // A reconnect can replace a stale owner only with the same private token and a
+    // newer attempt number. Normal cleanup leaves the token briefly available for
+    // reconnect; an explicit kick or a different participant invalidates it.
+    private static final String CHECK_RECONNECT = """
+            local token = redis.call('GET', KEYS[3]) or ''
+            local same = ARGV[3] ~= '' and string.sub(token, 1, 64) == ARGV[3]
+            if ARGV[5] == 'resume' and not same then return 'resume_rejected' end
+            if same and tonumber(string.sub(token, 66)) >= tonumber(ARGV[4]) then
+                return 'resume_rejected'
+            end
+            """;
+
+    private static final String STORE_CLAIM = """
             redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
-            return 1
-            """, Long.class);
+            if ARGV[3] ~= '' then
+                redis.call('SET', KEYS[3], ARGV[3] .. ':' .. ARGV[4], 'EX', ARGV[2])
+            else
+                redis.call('DEL', KEYS[3])
+            end
+            """;
+
+    private static final DefaultRedisScript<String> CLAIM_SENDER = new DefaultRedisScript<>(
+            CHECK_RECONNECT + """
+            if redis.call('EXISTS', KEYS[1]) == 1 and not same then return 'code_taken' end
+            if not same then redis.call('DEL', KEYS[2], KEYS[4]) end
+            """ + STORE_CLAIM + "return 'claimed'", String.class);
 
     private static final DefaultRedisScript<String> CLAIM_RECEIVER = new DefaultRedisScript<>("""
-            local sender = redis.call('GET', KEYS[1])
+            local sender = redis.call('GET', KEYS[2])
             if not sender then return 'room_not_found' end
-            if redis.call('EXISTS', KEYS[2]) == 1 then return 'room_full' end
-            redis.call('SET', KEYS[2], ARGV[1], 'EX', ARGV[2])
-            return sender
-            """, String.class);
+            """ + CHECK_RECONNECT + """
+            if redis.call('EXISTS', KEYS[1]) == 1 and not same then return 'room_full' end
+            """ + STORE_CLAIM + "return sender", String.class);
 
     private static final DefaultRedisScript<String> TARGET = new DefaultRedisScript<>("""
             if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 'not_owner' end
             local target = redis.call('GET', KEYS[2])
-            if target and ARGV[2] == 'kick' then redis.call('DEL', KEYS[2]) end
+            if ARGV[2] == 'kick' then redis.call('DEL', KEYS[2], KEYS[4]) end
             return target
             """, String.class);
 
     private static final DefaultRedisScript<Long> RELEASE = new DefaultRedisScript<>("""
             if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
             redis.call('DEL', KEYS[1])
-            if ARGV[2] == 'sender' then redis.call('DEL', KEYS[2]) end
+            if ARGV[2] == 'sender' then
+                redis.call('DEL', KEYS[2])
+                if redis.call('EXISTS', KEYS[3]) == 0 then redis.call('DEL', KEYS[4]) end
+            end
             return 1
             """, Long.class);
 
@@ -53,11 +76,12 @@ public class RoomRegistry {
     private static final DefaultRedisScript<Long> REFRESH = new DefaultRedisScript<>("""
             if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
             redis.call('EXPIRE', KEYS[1], ARGV[2])
+            redis.call('EXPIRE', KEYS[2], ARGV[2])
             return 1
             """, Long.class);
 
     public boolean refresh(String code, String role, String owner) {
-        return Long.valueOf(1).equals(redis.execute(REFRESH, List.of(key(code, role)), owner, LEASE_SECONDS));
+        return Long.valueOf(1).equals(redis.execute(REFRESH, List.of(key(code, role), tokenKey(code, role)), owner, LEASE_SECONDS));
     }
 
     private final StringRedisTemplate redis;
@@ -67,20 +91,35 @@ public class RoomRegistry {
     }
 
     private static String key(String code, String role) {
-        // Both keys for the same room share a Redis Cluster hash slot.
+        // All owner and token keys for the same room share a Redis Cluster hash slot.
         return PREFIX + "room:{" + code + "}:" + role;
     }
 
+    private static String tokenKey(String code, String role) {
+        return key(code, role) + ":reconnect";
+    }
+
     private static List<String> keys(String code, String role) {
-        return List.of(key(code, role), key(code, "sender".equals(role) ? "receiver" : "sender"));
+        String other = "sender".equals(role) ? "receiver" : "sender";
+        return List.of(key(code, role), key(code, other), tokenKey(code, role), tokenKey(code, other));
     }
 
     public boolean claimSender(String code, String owner) {
-        return Long.valueOf(1L).equals(redis.execute(CLAIM_SENDER, keys(code, "sender"), owner, LEASE_SECONDS));
+        return "claimed".equals(claimSender(code, owner, "", 0, false));
+    }
+
+    public String claimSender(String code, String owner, String tokenHash, int attempt, boolean resume) {
+        return redis.execute(CLAIM_SENDER, keys(code, "sender"), owner, LEASE_SECONDS,
+                tokenHash, Integer.toString(attempt), resume ? "resume" : "initial");
     }
 
     public String claimReceiver(String code, String owner) {
-        return redis.execute(CLAIM_RECEIVER, keys(code, "sender"), owner, LEASE_SECONDS);
+        return claimReceiver(code, owner, "", 0, false);
+    }
+
+    public String claimReceiver(String code, String owner, String tokenHash, int attempt, boolean resume) {
+        return redis.execute(CLAIM_RECEIVER, keys(code, "receiver"), owner, LEASE_SECONDS,
+                tokenHash, Integer.toString(attempt), resume ? "resume" : "initial");
     }
 
     public String target(String code, String role, String owner, boolean kick) {

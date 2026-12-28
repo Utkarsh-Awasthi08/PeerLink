@@ -5,6 +5,7 @@ import { DownloadDestination } from './destination';
 import { explainFailure } from './errors';
 import { PeerStore, type Role, type ReceivedFile } from './state';
 import { TransferWakeLock } from './wakeLock';
+import { TransferRate } from './transferRate';
 
 interface Events {
   opened(): void;
@@ -33,7 +34,7 @@ export class TransferSession {
   private cleanup: Promise<void> = Promise.resolve();
   private paused = false;
   private busy = false;
-  private metric = { time: 0, bytes: 0 };
+  private readonly metric = new TransferRate();
   private readonly destination = new DownloadDestination();
   private readonly wake = new TransferWakeLock();
 
@@ -43,6 +44,7 @@ export class TransferSession {
   get hasChannel() { return this.channel !== null; }
 
   private finishUI() {
+    this.metric.reset();
     this.busy = false;
     this.paused = false;
     this.wake.release();
@@ -162,7 +164,7 @@ export class TransferSession {
         this.events.manualDownload();
         this.beginOperation(file);
         const operation = this.operation!;
-        this.metric = { time: 0, bytes: request.offset };
+        this.metric.reset();
         const queued = new Set(this.store.getSnapshot().queuedFiles);
         queued.delete(file.index);
         const completed = new Set(this.store.getSnapshot().completedFiles);
@@ -189,12 +191,10 @@ export class TransferSession {
         };
         if (this.store.getSnapshot().statusKind === 'preparing' && !this.paused)
           this.store.status('transferring', this.role === 'sender' ? 'Sending file…' : 'Receiving file…');
-        const now = Date.now();
-        if (now - this.metric.time >= 500) {
-          const speed = this.metric.time && bytes >= this.metric.bytes ? (bytes - this.metric.bytes) * 1000 / (now - this.metric.time) : 0;
-          patch.speedBytesPerSec = speed;
-          patch.etaSeconds = speed > 0 ? (total - bytes) / speed : null;
-          this.metric = { time: now, bytes };
+        const sample = this.metric.sample(performance.now(), bytes, total);
+        if (sample) {
+          patch.speedBytesPerSec = sample.speed;
+          patch.etaSeconds = sample.eta;
         }
         this.store.update(patch);
       },
@@ -248,7 +248,8 @@ export class TransferSession {
       end: () => { if (current() && this.role === 'receiver') this.events.ended(); },
       pause: value => {
         if (!current()) return;
-        this.store.update({ isPaused: value });
+        this.metric.reset();
+        this.store.update({ isPaused: value, speedBytesPerSec: 0, etaSeconds: null });
         this.store.status(value ? 'paused' : 'transferring', value ? 'Transfer paused.' : 'Transfer resumed.');
       },
     }, undefined, undefined, getSendLimit);
@@ -310,7 +311,7 @@ export class TransferSession {
         await sink.abort(operation.preserve);
         return false;
       }
-      this.metric = { time: 0, bytes: sink.offset };
+      this.metric.reset();
       const receiving = engine.receive(file, sink);
       registered = engine.receiving?.sink === sink;
       await receiving;
@@ -319,12 +320,24 @@ export class TransferSession {
         this.store.status('preparing', sink.offset ? 'Checking the saved source prefix…' : 'Waiting for the first checksum block…');
       return true;
     } catch (error) {
+      // receive() registers storage before sending the first request. If that
+      // send throws (e.g. network changed while Get was clicked), keep the
+      // checkpoint and retry the connection instead of treating it as Cancel.
+      const requestInterrupted = registered && engine.receiving?.sink === sink && current();
+      if (requestInterrupted) operation.preserve = true;
       try {
         // If receive() registered the sink before failing, finish through the engine.
         if (engine.receiving?.sink === sink) await engine.finishReceive(false, operation.preserve);
         else if (!registered) await sink?.abort(operation.preserve);
       } catch {}
       if (!current()) return false;
+      if (requestInterrupted) {
+        this.endOperation(true);
+        this.finishUI();
+        this.store.status('reconnecting', 'Connection interrupted. Reconnecting; saved disk downloads may resume.');
+        this.closeChannel();
+        return false;
+      }
       const issue = explainFailure(error);
       const fallback = !explicitMemoryChoice && error instanceof StorageUnavailableError && canOfferMemoryDownload(file.size);
       this.endOperation(false);
@@ -355,7 +368,8 @@ export class TransferSession {
   pause = () => {
     if (!this.engine?.sending || !this.isOpen) return;
     this.paused = true;
-    this.store.update({ isPaused: true });
+    this.metric.reset();
+    this.store.update({ isPaused: true, speedBytesPerSec: 0, etaSeconds: null });
     this.engine.emit({ type: 'pause' });
     this.store.status('paused', 'Transfer paused.');
   };
@@ -363,7 +377,8 @@ export class TransferSession {
   resume = () => {
     if (!this.engine?.sending || !this.isOpen) return;
     this.paused = false;
-    this.store.update({ isPaused: false });
+    this.metric.reset();
+    this.store.update({ isPaused: false, speedBytesPerSec: 0, etaSeconds: null });
     this.engine.emit({ type: 'resume' });
     this.store.status('transferring', 'Transfer resumed.');
   };

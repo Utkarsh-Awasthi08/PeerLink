@@ -111,10 +111,10 @@ public class SignalingHandler extends TextWebSocketHandler {
                 Refill.greedy(capacity, Duration.ofMinutes(1)))).build();
     }
 
-    private static String hashIp(String ip) {
+    private static String hashSecret(String secret) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                    .digest(ip.getBytes(StandardCharsets.UTF_8)));
+                    .digest(secret.getBytes(StandardCharsets.UTF_8)));
         } catch (NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
     }
 
@@ -134,7 +134,7 @@ public class SignalingHandler extends TextWebSocketHandler {
                     && localOpenBucket.tryConsume(1)) {
                 var resolution = ips.resolve(session);
                 if (resolution.ignoredForwarding()) metrics.record(PROXY_HEADER_IGNORED);
-                String ip = hashIp(resolution.address());
+                String ip = hashSecret(resolution.address());
                 int count = ipCounts.getOrDefault(ip, 0);
                 if (count < RedisAbuseGuard.IP_CONNECTION_LIMIT) {
                     connection = new Connection(session, ip);
@@ -280,11 +280,19 @@ public class SignalingHandler extends TextWebSocketHandler {
         }
 
         connection.pendingClaim = new Binding(code, role);
+        JsonNode payload = message.payload();
+        String tokenHash = payload == null ? "" : hashSecret(payload.get("reconnectToken").textValue());
+        int attempt = payload == null ? 0 : payload.get("attempt").intValue();
+        boolean resume = payload != null && payload.get("resume").booleanValue();
         if ("sender".equals(role)) {
-            if (!rooms.claimSender(code, connection.owner)) {
+            String result = payload == null
+                    ? (rooms.claimSender(code, connection.owner) ? "claimed" : "code_taken")
+                    : rooms.claimSender(code, connection.owner, tokenHash, attempt, resume);
+            if (result == null) { redisUnavailable(connection); return; }
+            if (!"claimed".equals(result)) {
                 connection.pendingClaim = null;
                 metrics.record(JOIN_REJECTED);
-                send(connection, SignalingMessage.control("code_taken", code, role));
+                send(connection, SignalingMessage.control(result, code, role));
                 return;
             }
             connection.binding = connection.pendingClaim;
@@ -293,10 +301,11 @@ public class SignalingHandler extends TextWebSocketHandler {
             metrics.roomCreated();
             send(connection, joinedMessage("room_created", code, role));
         } else {
-            String result = rooms.claimReceiver(code, connection.owner);
-            if ("room_not_found".equals(result) || "room_full".equals(result)) {
+            String result = payload == null ? rooms.claimReceiver(code, connection.owner)
+                    : rooms.claimReceiver(code, connection.owner, tokenHash, attempt, resume);
+            if ("room_not_found".equals(result) || "room_full".equals(result) || "resume_rejected".equals(result)) {
                 connection.pendingClaim = null;
-                metrics.record("room_not_found".equals(result) ? ROOM_NOT_FOUND : ROOM_FULL);
+                metrics.record("room_not_found".equals(result) ? ROOM_NOT_FOUND : "room_full".equals(result) ? ROOM_FULL : JOIN_REJECTED);
                 send(connection, SignalingMessage.control(result, code, role));
                 return;
             }

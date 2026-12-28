@@ -1,6 +1,7 @@
 package com.peerlink.backend;
 
 import org.junit.jupiter.api.Test;
+import com.peerlink.backend.handler.RoomRegistry;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
@@ -20,6 +21,53 @@ class RedisAbuseIntegrationTest {
         script.setLocation(new ClassPathResource("redis/" + name + ".lua"));
         script.setResultType(Long.class);
         return script;
+    }
+
+    @Test void networkHandoverReclaimsOnlyTheOriginalParticipantAndFencesStaleSockets() {
+        var first = new LettuceConnectionFactory("127.0.0.1", 6379);
+        var second = new LettuceConnectionFactory("127.0.0.1", 6379);
+        first.afterPropertiesSet(); second.afterPropertiesSet();
+        var a = new StringRedisTemplate(first); var b = new StringRedisTemplate(second);
+        var one = new RoomRegistry(a); var two = new RoomRegistry(b);
+        String code = UUID.randomUUID().toString().replace("-", "").substring(0,10);
+        String senderToken = "a".repeat(64), receiverToken = "b".repeat(64), strangerToken = "c".repeat(64);
+        String prefix = "peerlink:v2:room:{" + code + "}:";
+        try {
+            assertEquals("claimed", one.claimSender(code, "sender-wifi", senderToken, 1, false));
+            assertEquals("sender-wifi", one.claimReceiver(code, "phone-wifi", receiverToken, 1, false));
+            // A network switch does not necessarily close the old WebSocket.
+            assertEquals("room_full", two.claimReceiver(code, "stranger", strangerToken, 1, false));
+            assertEquals("resume_rejected", two.claimReceiver(code, "stranger", strangerToken, 2, true));
+            assertEquals("sender-wifi", two.claimReceiver(code, "phone-mobile", receiverToken, 2, true));
+            assertEquals("resume_rejected", one.claimReceiver(code, "late-join", receiverToken, 1, false));
+            assertFalse(one.refresh(code, "receiver", "phone-wifi"));
+            assertEquals("not_owner", one.target(code, "receiver", "phone-wifi", false));
+            one.release(code, "receiver", "phone-wifi");
+            assertEquals("phone-mobile", one.target(code, "sender", "sender-wifi", false));
+            assertTrue(two.refresh(code, "receiver", "phone-mobile"));
+            // A clean close also permits recovery, without reserving the vacant slot.
+            two.release(code, "receiver", "phone-mobile");
+            assertEquals("sender-wifi", one.claimReceiver(code, "phone-next", receiverToken, 3, true));
+            // Sender can likewise reconnect without evicting the legitimate receiver.
+            assertEquals("code_taken", two.claimSender(code, "impostor", strangerToken, 1, false));
+            assertEquals("claimed", two.claimSender(code, "sender-mobile", senderToken, 2, true));
+            one.release(code, "sender", "sender-wifi");
+            assertEquals("phone-next", two.target(code, "sender", "sender-mobile", false));
+            // Sender loss followed by normal cleanup preserves recovery tokens.
+            two.release(code, "sender", "sender-mobile");
+            assertEquals("room_not_found", one.claimReceiver(code, "phone-next2", receiverToken, 4, true));
+            assertEquals("claimed", one.claimSender(code, "sender-next", senderToken, 3, true));
+            assertEquals("sender-next", two.claimReceiver(code, "phone-next2", receiverToken, 5, true));
+            // Even if the kick notification is lost, a revoked reconnect token cannot rejoin.
+            assertEquals("phone-next2", one.target(code, "sender", "sender-next", true));
+            assertEquals("resume_rejected", two.claimReceiver(code, "phone-kicked", receiverToken, 6, true));
+            assertEquals("sender-next", two.claimReceiver(code, "new-receiver", strangerToken, 1, false));
+            assertEquals("resume_rejected", one.claimReceiver(code, "phone-kicked", receiverToken, 7, true));
+            assertTrue(a.getExpire(prefix+"receiver:reconnect") > 0);
+        } finally {
+            a.delete(List.of(prefix+"sender", prefix+"receiver", prefix+"sender:reconnect", prefix+"receiver:reconnect"));
+            first.destroy(); second.destroy();
+        }
     }
 
     @Test void turnIssuanceBudgetIsAtomicAcrossInstancesAndExpires() throws Exception {

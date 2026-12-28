@@ -230,8 +230,12 @@ still available, even without a close callback. Cleanup is parallel and has a
 25-second drain budget. If Redis is unavailable, a command times out, or the
 process is killed, outstanding claims fall back to their TTLs. The 60-second
 Render shutdown allowance leaves time for Spring's graceful HTTP shutdown.
-Normal deploys should reconnect using the existing bounded client recovery;
-a hard crash may require waiting for an old room lease or creating a new invite.
+Normal deploys should reconnect using bounded client recovery. A tab with a
+valid private reconnect token and newer attempt number can replace a stale room
+claim without waiting for its lease. Old clients, expired or revoked tokens, or a
+full backend connection quota can still require waiting or a new invite. Deploy
+the backend before the new frontend; both tabs should be refreshed before testing
+network handover.
 
 References: [Render Blueprint fields](https://render.com/docs/blueprint-spec),
 [Render health checks](https://render.com/docs/health-checks),

@@ -13,6 +13,10 @@ export class PeerLinkController {
   private signaling: SignalingClient | null = null;
   private room: string;
   private confirmedRoom: string | null = null;
+  // Private to this controller/tab; never placed in the invitation or peer payload.
+  private reconnectToken = '';
+  private claimAttempt = 0;
+  private claimConfirmed = false;
   private generation = 0;
   private peerGeneration = 0;
   private retryCount = 0;
@@ -35,17 +39,7 @@ export class PeerLinkController {
             this.store.update({ connectionPath });
         });
       },
-      closed: () => {
-        this.rtc.stopPathMonitoring();
-        this.store.update({ isPeerConnected: false, connectionPath: null });
-        const generation = this.generation;
-        void this.transfer.detach(!this.intentional).then(() => {
-          if (generation === this.generation && this.role === 'receiver' && !this.intentional && !this.transfer.hasChannel)
-            this.scheduleRetry();
-        });
-        if (this.role === 'sender' && !this.intentional)
-          this.store.status('waiting', 'Receiver connection closed. Waiting for the receiver to reconnect.');
-      },
+      closed: () => this.peerLost(),
       ended: () => this.remoteDeparture(),
       cancelled: () => this.stopAutomaticTransfers(),
       manualDownload: () => this.enableAutomaticTransfers(),
@@ -56,10 +50,33 @@ export class PeerLinkController {
       failed: () => {
         if (this.intentional) return;
         this.signaling?.reportFailure();
-        this.transfer.closeChannel();
-        if (this.role === 'receiver') this.scheduleRetry();
+        this.peerLost();
       },
     });
+  }
+
+  private peerLost() {
+    const generation = this.generation;
+    ++this.peerGeneration;
+    this.signaling?.clearDeadline();
+    this.signaling?.cancelTurnRequest();
+    this.store.update({ isPeerConnected: false, connectionPath: null });
+    // Detach synchronously before closing the peer: late channel/ICE events
+    // from the old network cannot restart or cancel a new negotiation.
+    const cleanup = this.transfer.detach(!this.intentional);
+    this.rtc.close();
+    if (this.role === 'sender' && !this.intentional)
+      this.store.status('waiting', 'Receiver connection closed. Waiting for the receiver to reconnect.');
+    void cleanup.then(() => {
+      if (generation === this.generation && this.role === 'receiver' && !this.intentional && !this.transfer.hasChannel)
+        this.scheduleRetry();
+    });
+  }
+
+  private clearClaim() {
+    this.reconnectToken = '';
+    this.claimAttempt = 0;
+    this.claimConfirmed = false;
   }
 
   private clearRetry() {
@@ -122,7 +139,8 @@ export class PeerLinkController {
 
   private async connectRoom(room: string) {
     const previousRoom = this.room;
-    if (previousRoom !== room) this.confirmedRoom = null;
+    if (previousRoom !== room) { this.confirmedRoom = null; this.clearClaim(); }
+    if (!this.reconnectToken) this.reconnectToken = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
     this.room = room;
     this.rotating = false;
     const generation = ++this.generation;
@@ -151,6 +169,12 @@ export class PeerLinkController {
       closed: (code, reason) => {
         if (!current() || this.intentional) return;
         if (code === 1008) {
+          // Ownership may disappear during the other peer's network change.
+          // The private claim will determine whether recovery is still allowed.
+          if (/membership expired/i.test(reason) && this.claimConfirmed && !this.transfer.isOpen) {
+            this.scheduleRetry();
+            return;
+          }
           if (!this.transfer.isOpen) this.store.status('error', signalingFailure(reason), true);
           return;
         }
@@ -164,7 +188,7 @@ export class PeerLinkController {
         if (!current() || this.intentional || this.transfer.isOpen) return;
         this.negotiationFailed(client, 'Negotiation failed');
       },
-    });
+    }, { reconnectToken: this.reconnectToken, attempt: ++this.claimAttempt, resume: this.claimConfirmed });
     this.signaling = client;
     try { client.open(); }
     catch {
@@ -194,6 +218,7 @@ export class PeerLinkController {
     const current = () => this.signaling === client && client.isOpen;
     switch (message.type) {
       case 'room_created':
+        this.claimConfirmed = true;
         client.clearDeadline();
         this.confirmedRoom = client.room;
         this.retryCount = 0;
@@ -201,6 +226,7 @@ export class PeerLinkController {
         if (!this.transfer.isOpen) this.store.status('waiting', 'Connected. Waiting for peer…');
         break;
       case 'room_joined':
+        this.claimConfirmed = true;
         this.store.update({ code: client.room });
         this.joinProblem = null;
         client.armDeadline(NEGOTIATION_TIMEOUT_MS);
@@ -214,11 +240,12 @@ export class PeerLinkController {
         const peerGeneration = ++this.peerGeneration;
         this.store.update({ isPeerConnected: false, connectionPath: null });
         this.store.status('connecting', 'Receiver joined. Establishing encrypted connection…');
-        await this.transfer.detach(false);
+        const cleanup = this.transfer.detach(false);
+        // Stop stale ICE events immediately, including during slow transfer cleanup.
+        this.rtc.close();
+        await cleanup;
         if (!current() || this.peerGeneration !== peerGeneration || this.intentional) return;
         this.transfer.resetPeerProgress();
-        // Stop stale candidate events while the new peer awaits credentials.
-        this.rtc.close();
         const turnServers = await client.requestTurnServers();
         if (!current() || this.peerGeneration !== peerGeneration || this.intentional) return;
         client.armDeadline(NEGOTIATION_TIMEOUT_MS);
@@ -230,6 +257,13 @@ export class PeerLinkController {
         if (this.role !== 'receiver') return;
         client.armDeadline(NEGOTIATION_TIMEOUT_MS);
         const peerGeneration = ++this.peerGeneration;
+        if (this.rtc.hasPeer) {
+          this.store.update({ isPeerConnected: false, connectionPath: null });
+          const cleanup = this.transfer.detach(true);
+          this.rtc.close();
+          await cleanup;
+        }
+        if (!current() || this.peerGeneration !== peerGeneration || this.intentional) return;
         const turnServers = await client.requestTurnServers();
         if (!current() || this.peerGeneration !== peerGeneration || this.intentional) return;
         client.armDeadline(NEGOTIATION_TIMEOUT_MS);
@@ -244,6 +278,12 @@ export class PeerLinkController {
         if (this.role === 'receiver' || this.rtc.hasPeer) await this.rtc.addCandidate(message.payload);
         break;
       case 'kicked': this.remoteDeparture(); break;
+      case 'resume_rejected':
+        // A sender kick/new participant invalidates the old claim even if its
+        // departure notification was lost during the network interruption.
+        this.remoteDeparture();
+        this.store.status('disconnected', 'This sharing session has ended or been replaced. Ask the sender for a new invite.');
+        break;
       case 'room_not_found':
       case 'room_full':
         this.joinProblem = message.type;
@@ -265,6 +305,7 @@ export class PeerLinkController {
   }
 
   private remoteDeparture() {
+    this.clearClaim();
     this.stopAutomaticTransfers();
     ++this.generation;
     ++this.peerGeneration;
@@ -278,6 +319,7 @@ export class PeerLinkController {
   }
 
   disconnect = () => {
+    this.clearClaim();
     this.stopAutomaticTransfers();
     this.confirmedRoom = null;
     const generation = ++this.generation;
@@ -328,6 +370,7 @@ export class PeerLinkController {
 
   /** Cleanup without waiting for a peer ack when the React owner goes away. Reusable after Strict Mode replay. */
   dispose() {
+    this.clearClaim();
     ++this.generation;
     ++this.peerGeneration;
     this.stopAutomaticTransfers();

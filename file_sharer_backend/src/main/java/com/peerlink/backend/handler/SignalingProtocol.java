@@ -18,6 +18,7 @@ public final class SignalingProtocol {
     private static final Pattern ROOM_CODE = Pattern.compile("[0123456789abcdefghjkmnpqrstvwxyz]{10}");
     private static final Set<String> TYPES = Set.of("join", "offer", "answer", "ice-candidate", "kick_receiver", "heartbeat", "negotiation_failed", "turn_request");
     private static final Set<String> MESSAGE_FIELDS = Set.of("type", "code", "role", "payload");
+    private static final Set<String> JOIN_FIELDS = Set.of("reconnectToken", "attempt", "resume");
     private static final Set<String> SDP_FIELDS = Set.of("type", "sdp");
     private static final Set<String> ICE_FIELDS = Set.of("candidate", "sdpMid", "sdpMLineIndex", "usernameFragment");
 
@@ -43,7 +44,16 @@ public final class SignalingProtocol {
 
         JsonNode payload = root.get("payload");
         switch (type) {
-            case "join", "heartbeat", "negotiation_failed" -> require(payload == null || payload.isNull());
+            case "heartbeat", "negotiation_failed" -> require(payload == null || payload.isNull());
+            case "join" -> {
+                // Older clients may still join without reconnect support.
+                if (payload != null && !payload.isNull()) {
+                    require(fieldsOnly(payload, JOIN_FIELDS)
+                            && requiredText(payload.get("reconnectToken")).matches("[0-9a-f]{32}")
+                            && payload.path("attempt").isIntegralNumber() && payload.path("attempt").canConvertToInt()
+                            && payload.path("attempt").intValue() > 0 && payload.path("resume").isBoolean());
+                }
+            }
             case "turn_request" -> require(payload != null && payload.isIntegralNumber()
                     && payload.canConvertToInt() && payload.intValue() > 0);
             case "kick_receiver" -> require("sender".equals(role) && (payload == null || payload.isNull()));

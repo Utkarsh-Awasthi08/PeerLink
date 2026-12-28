@@ -2,6 +2,7 @@ const ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
 ];
+export const DISCONNECTED_GRACE_MS = 5_000;
 export type ConnectionPath = 'direct' | 'relay';
 
 /** Use the actually selected candidate pair, not the mere presence of a relay candidate. */
@@ -35,6 +36,7 @@ interface Events {
 export class WebRtcPeer {
   private peer: RTCPeerConnection | null = null;
   private candidates: RTCIceCandidateInit[] = [];
+  private disconnectedTimer: ReturnType<typeof setTimeout> | null = null;
   private pathTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(private readonly events: Events) {}
@@ -44,6 +46,7 @@ export class WebRtcPeer {
   get hasPeer() { return this.peer !== null; }
 
   private create(turnServers: RTCIceServer[]) {
+    this.clearDisconnectedTimer();
     this.stopPathMonitoring();
     const previous = this.peer;
     this.peer = null;
@@ -66,9 +69,32 @@ export class WebRtcPeer {
       if (this.peer === pc) this.events.channel(e.channel);
       else e.channel.close();
     };
-    pc.onconnectionstatechange = () => {
-      if (this.peer === pc && pc.connectionState === 'failed') this.events.failed();
+    let reported = false;
+    const disconnected = () => pc.connectionState === 'disconnected' || pc.iceConnectionState === 'disconnected';
+    const fail = () => {
+      if (this.peer !== pc || reported) return;
+      reported = true;
+      this.clearDisconnectedTimer();
+      this.events.failed();
     };
+    const stateChanged = () => {
+      if (this.peer !== pc || reported) return;
+      if (pc.connectionState === 'failed' || pc.iceConnectionState === 'failed'
+          || pc.connectionState === 'closed' || pc.iceConnectionState === 'closed') { fail(); return; }
+      if (!disconnected()) { this.clearDisconnectedTimer(); return; }
+      // A short drop may recover without recreating the data channel. A path
+      // abandoned by a Wi-Fi/mobile handover must not look connected forever.
+      if (this.disconnectedTimer === null) {
+        const timer = setTimeout(() => {
+          if (this.peer !== pc || this.disconnectedTimer !== timer) return;
+          this.disconnectedTimer = null;
+          if (disconnected()) fail();
+        }, DISCONNECTED_GRACE_MS);
+        this.disconnectedTimer = timer;
+      }
+    };
+    pc.onconnectionstatechange = stateChanged;
+    pc.oniceconnectionstatechange = stateChanged;
     return pc;
   }
 
@@ -102,7 +128,7 @@ export class WebRtcPeer {
 
   async addCandidate(candidate: RTCIceCandidateInit) {
     const pc = this.peer;
-    if (pc?.remoteDescription) await pc.addIceCandidate(candidate);
+    if (pc?.remoteDescription) await this.acceptCandidate(pc, candidate);
     else {
       if (this.candidates.length >= 100) throw new Error('Too many ICE candidates');
       this.candidates.push(candidate);
@@ -114,7 +140,23 @@ export class WebRtcPeer {
     this.candidates = [];
     for (const candidate of pending) {
       if (this.peer !== pc) return;
-      await pc.addIceCandidate(candidate);
+      await this.acceptCandidate(pc, candidate);
+    }
+  }
+
+  private async acceptCandidate(pc: RTCPeerConnection, candidate: RTCIceCandidateInit) {
+    // A candidate from the previous network/ICE generation can arrive while the
+    // replacement offer is being negotiated. Do not let it abort the fresh peer.
+    const remote = pc.remoteDescription?.sdp;
+    const fragment = candidate.usernameFragment ?? candidate.candidate?.match(/(?:^|\s)ufrag\s+(\S+)/)?.[1];
+    const fragments = remote?.match(/(?:^|\n)a=ice-ufrag:[^\r\n]+/g)?.map(line => line.trim().slice('a=ice-ufrag:'.length));
+    if (fragment && fragments?.length && !fragments.includes(fragment)) return;
+    try { await pc.addIceCandidate(candidate); }
+    catch (error) {
+      // WebRTC reports mismatched media/ICE generations as OperationError.
+      // Other valid candidates can still establish the connection; the existing
+      // negotiation deadline handles the case where no route succeeds.
+      if ((error as {name?: string})?.name !== 'OperationError') throw error;
     }
   }
 
@@ -142,7 +184,13 @@ export class WebRtcPeer {
     this.pathTimer = null;
   }
 
+  private clearDisconnectedTimer() {
+    if (this.disconnectedTimer !== null) clearTimeout(this.disconnectedTimer);
+    this.disconnectedTimer = null;
+  }
+
   close() {
+    this.clearDisconnectedTimer();
     this.stopPathMonitoring();
     const pc = this.peer;
     this.peer = null;

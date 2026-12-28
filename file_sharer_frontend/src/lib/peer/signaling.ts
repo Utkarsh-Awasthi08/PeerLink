@@ -11,7 +11,9 @@ export const RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000] as const;
 export type SignalMessage =
   | { type: 'offer' | 'answer'; payload: RTCSessionDescriptionInit }
   | { type: 'ice-candidate'; payload: RTCIceCandidateInit }
-  | { type: 'room_created' | 'room_joined' | 'join' | 'kicked' | 'room_not_found' | 'room_full' | 'code_taken' };
+  | { type: 'room_created' | 'room_joined' | 'join' | 'kicked' | 'room_not_found' | 'room_full' | 'code_taken' | 'resume_rejected' };
+
+export interface ReconnectClaim { reconnectToken: string; attempt: number; resume: boolean }
 
 interface Events {
   message(message: SignalMessage): void | Promise<void>;
@@ -35,7 +37,7 @@ export class SignalingClient {
   private pendingTurn: { id: number; timer: ReturnType<typeof setTimeout>; resolve: (servers: RTCIceServer[]) => void } | null = null;
   turnUnavailable = false;
 
-  constructor(readonly room: string, private readonly role: Role, private readonly events: Events) {}
+  constructor(readonly room: string, private readonly role: Role, private readonly events: Events, private readonly claim: ReconnectClaim) {}
 
   open() {
     const ws = new WebSocket(signalingUrl());
@@ -44,7 +46,7 @@ export class SignalingClient {
     const current = () => this.active && this.socket === ws;
     ws.onopen = () => {
       if (!current()) return;
-      this.send('join');
+      this.send('join', this.claim);
       this.heartbeat = setInterval(() => this.send('heartbeat'), HEARTBEAT_MS);
     };
     ws.onmessage = e => {
@@ -150,9 +152,15 @@ export class SignalingClient {
     this.heartbeat = null;
   }
 
-  /** Retryable native close: the current socket's close handler owns recovery. */
+  /** Retry immediately even if a dead network prevents a WebSocket close handshake. */
   fail(reason: string) {
-    if (this.active) this.socket?.close(4000, reason);
+    if (!this.active) return;
+    this.active = false;
+    this.clearTimers();
+    const socket = this.socket;
+    this.socket = null;
+    try { socket?.close(4000, reason); }
+    finally { this.events.closed(4000, reason); }
   }
 
   /** Intentional disposal is silent and invalidates old queued messages immediately. */

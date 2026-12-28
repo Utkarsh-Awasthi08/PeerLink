@@ -13,7 +13,7 @@ export function createLoader(globals={},mocks={}){
  const modules=new Map();
  const context=vm.createContext({
   console,Promise,Date,Set,Map,WeakMap,Error,Blob,File,Event,AbortController,DOMException,URL,URLSearchParams,
-  crypto:globalThis.crypto,setTimeout,clearTimeout,setInterval,clearInterval,process:{env:{}},
+  crypto:globalThis.crypto,performance:globalThis.performance,setTimeout,clearTimeout,setInterval,clearInterval,process:{env:{}},
   ...globals,
  });
  function load(specifier,from=root){

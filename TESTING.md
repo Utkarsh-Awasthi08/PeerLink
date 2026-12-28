@@ -591,3 +591,44 @@ unavailable. The packaged backend started with dummy TURN configuration,
 The opt-in real-Redis tests and Prometheus rule tests were not run locally.
 Live Cloudflare credentials, relay traffic and billing still require the manual
 deployment checks above.
+
+
+## Wi-Fi/mobile-data handover regression
+
+Frontend simulation tests run the actual controller, signaling and transfer code:
+- Disconnect ICE while the receiver is idle and the old WebSocket/data channel
+  still look open; after five seconds, negotiate again with the same room,
+  private token, higher attempt and fresh TURN credentials. Request the same file.
+- Recover within five seconds without replacing the data channel.
+- Ignore a stale ICE candidate from the previous negotiation; retry even if the
+  dead signaling socket never completes its close handshake.
+- Preserve Get when its first request fails to send; stop retrying if the
+  original receiver's claim was revoked.
+
+Backend tests validate join credentials, hash tokens before Redis, prevent token
+relay and prevent revoked callers from joining. The opt-in local Redis test
+exercises token-based takeover on two independent connections, stale-owner
+fencing, release and rejoin, sender recovery, and kick revocation. Use a
+disposable local Redis only: `PEERLINK_REDIS_INTEGRATION=true mvn test`.
+
+Manual acceptance after backend-first deployment and refreshing both tabs:
+1. Mac sender and Android receiver on the same Wi-Fi; join and wait for the manifest.
+2. Turn off Wi-Fi only on the phone, wait for mobile data, keep both pages open,
+   then tap Get. The sender should retain its code; the receiver should reconnect,
+   request the file and verify its checksum. A short interruption may recover without
+   replacing the channel. The path may be direct or TURN depending on ICE.
+3. Repeat in reverse and during an active disk-backed download. Confirm that
+   progress resumes at a saved checksum boundary and the final file matches.
+4. With the receiver offline, kick it from the sender; restore the network.
+   Confirm the original tab cannot take over the room automatically.
+5. Inspect backend metrics/health and the actual selected connection path if
+   the new network cannot negotiate. No physical phone test is implied by simulation.
+
+
+Local verification for this change: all 102 frontend tests and TypeScript checking
+passed; the production Next.js build passed with the configured HTTPS/WSS URLs.
+The backend compiled and packaged, and all 37 backend unit test methods passed
+through the existing temporary JUnit/Mockito reflection harness. The normal
+Maven/Surefire test command could not resolve its uncached JUnit platform provider.
+Docker was not running and no local Redis executable was available, so the new
+actual-Redis integration test and physical device acceptance checks are pending.

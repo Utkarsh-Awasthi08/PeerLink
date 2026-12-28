@@ -511,3 +511,111 @@ test('browser rejecting TURN configuration still offers a direct peer',async()=>
   assert.ok(h.sockets[0].sent.some(m=>m.type==='offer'));
  }finally{await h.cleanup();}
 });
+
+test('Wi-Fi to mobile handover while idle rebuilds connection with the same private claim and fresh TURN credentials',async()=>{
+ const h=harness();
+ try{
+  await h.hook.connect('aaaaaaaaaa');h.sockets[0].open();
+  const original=h.sockets[0].sent[0].payload;
+  assert.match(original.reconnectToken,/^[0-9a-f]{32}$/);
+  assert.equal(original.attempt,1);assert.equal(original.resume,false);
+  h.sockets[0].message('room_joined',{turnEnabled:true});
+  h.sockets[0].message('offer',{type:'offer',sdp:'test'});await flush();
+  replyTurn(h.sockets[0]);await flush();
+  const first=h.peers[0];
+  const dc=first.createDataChannel();first.ondatachannel({channel:dc});dc.open();
+  const file={id:'a'.repeat(32),index:0,name:'handover.bin',size:8};
+  dc.input({v:protocol.VERSION,type:'manifest',files:[file]});await flush();
+  assert.equal(h.hook.isPeerConnected,true);
+  // A phone network switch can leave both the old data channel and old socket
+  // looking open while ICE reports a lost route.
+  first.iceConnectionState='disconnected';first.oniceconnectionstatechange();
+  const grace=[...h.timers.values()].find(t=>t.ms===5000);assert.ok(grace);
+  assert.equal(dc.readyState,'open');
+  grace.fn();await flush();
+  assert.equal(dc.readyState,'closed');assert.equal(h.hook.isPeerConnected,false);
+  assert.equal(h.sockets[0].readyState,1);
+  [...h.timers.values()].find(t=>t.ms===1000).fn();await flush();
+  h.sockets[1].open();
+  assert.equal(h.sockets[1].sent[0].code,'aaaaaaaaaa');
+  assert.equal(h.sockets[1].sent[0].payload.reconnectToken,original.reconnectToken);
+  assert.equal(h.sockets[1].sent[0].payload.attempt,2);
+  assert.equal(h.sockets[1].sent[0].payload.resume,true);
+  h.sockets[1].message('room_joined',{turnEnabled:true});
+  h.sockets[1].message('offer',{type:'offer',sdp:'test'});await flush();
+  replyTurn(h.sockets[1],cloudflareIce.map(s=>({...s,...(s.username?{credential:'fresh-mobile'}:{})})));await flush();
+  const next=h.peers[1].createDataChannel();h.peers[1].ondatachannel({channel:next});next.open();
+  next.input({v:protocol.VERSION,type:'manifest',files:[file]});await flush();
+  assert.equal(h.hook.isPeerConnected,true);
+  assert.equal(h.peers[1].config.iceServers.at(-1).credential,'fresh-mobile');
+  assert.equal(await h.hook.requestFile(0),true);
+  assert.ok(next.sent.some(s=>JSON.parse(s).type==='request'));
+  // The old ICE grace timer cannot tear down the new connection.
+  grace.fn();await flush();assert.equal(h.hook.isPeerConnected,true);
+ }finally{await h.cleanup();}
+});
+
+test('short ICE disconnect that recovers within the grace period keeps the existing channel',async()=>{
+ const h=harness();
+ try{
+  const dc=await h.connected(),pc=h.peers[0];
+  pc.connectionState='disconnected';pc.onconnectionstatechange();
+  const grace=[...h.timers.values()].find(t=>t.ms===5000);assert.ok(grace);
+  pc.connectionState='connected';pc.onconnectionstatechange();grace.fn();await flush();
+  assert.equal(dc.readyState,'open');assert.equal(h.hook.isPeerConnected,true);assert.equal(h.sockets.length,1);
+ }finally{await h.cleanup();}
+});
+
+test('revoked reconnect claim stops retries even if the kick message was lost',async()=>{
+ const h=harness();
+ try{
+  await h.hook.connect('aaaaaaaaaa');h.sockets[0].open();h.sockets[0].message('room_joined');await flush();
+  h.sockets[0].close(1006,'Network lost');await flush();
+  const retry=[...h.timers.entries()].find(([,t])=>t.ms===1000);
+  h.timers.delete(retry[0]);retry[1].fn();await flush();h.sockets[1].open();
+  assert.equal(h.sockets[1].sent[0].payload.resume,true);
+  h.sockets[1].message('resume_rejected');await flush();
+  assert.equal(h.hook.statusKind,'disconnected');assert.equal(h.hook.autoDownloadAllowed,false);
+  assert.equal(h.timers.size,0);assert.equal(h.sockets.length,2);
+ }finally{await h.cleanup();}
+});
+
+test('Get when the old open-looking data channel cannot send preserves the request for reconnection',async()=>{
+ const h=harness();
+ try{
+  const dc=await h.connected(),file={id:'a'.repeat(32),index:0,name:'handover.bin',size:8};
+  dc.input({v:protocol.VERSION,type:'manifest',files:[file]});await flush();
+  dc.send=()=>{throw new DOMException('Network changed','OperationError');};
+  assert.equal(await h.hook.requestFile(0),false);await flush();
+  assert.equal(h.hook.autoDownloadAllowed,true);
+  assert.equal(h.hook.isPeerConnected,false);
+  assert.ok([...h.timers.values()].some(t=>t.ms===1000));
+ }finally{await h.cleanup();}
+});
+
+test('unresponsive WebSocket close handshake cannot block negotiation retry',async()=>{
+ const h=harness();
+ try{
+  await h.hook.connect('aaaaaaaaaa');h.sockets[0].open();
+  // A dead TCP path may leave close() waiting for the native close deadline.
+  h.sockets[0].close=()=>{h.sockets[0].readyState=2;};
+  [...h.timers.values()].find(t=>t.ms===20000).fn();await flush();
+  const retry=[...h.timers.values()].find(t=>t.ms===1000);assert.ok(retry);
+  retry.fn();await flush();assert.equal(h.sockets.length,2);
+  h.sockets[0].onclose({code:1006,reason:'late'});
+  assert.equal(h.sockets.length,2);
+ }finally{await h.cleanup();}
+});
+
+test('stale ICE candidates from the old network do not abort a replacement offer',async()=>{
+ const h=harness();
+ try{
+  await h.hook.connect('aaaaaaaaaa');h.sockets[0].open();h.sockets[0].message('room_joined');
+  h.sockets[0].message('ice-candidate',{candidate:'old',usernameFragment:'wifi'});
+  h.sockets[0].message('ice-candidate',{candidate:'new',usernameFragment:'mobile'});
+  h.sockets[0].message('offer',{type:'offer',sdp:'v=0\r\na=ice-ufrag:mobile\r\n'});await flush();
+  assert.equal(h.peers[0].candidates.length,1);
+  assert.equal(h.peers[0].candidates[0].usernameFragment,'mobile');
+  assert.ok(h.sockets[0].sent.some(m=>m.type==='answer'));
+ }finally{await h.cleanup();}
+});
