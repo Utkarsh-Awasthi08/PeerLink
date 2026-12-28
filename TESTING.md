@@ -632,3 +632,19 @@ through the existing temporary JUnit/Mockito reflection harness. The normal
 Maven/Surefire test command could not resolve its uncached JUnit platform provider.
 Docker was not running and no local Redis executable was available, so the new
 actual-Redis integration test and physical device acceptance checks are pending.
+
+
+## Simplified transfer display
+
+The sender and receiver screens no longer render individual checksum progress or
+negotiated chunk size. The sender mini-player keeps overall transfer progress and
+a general preparation status. Checksum verification, diagnostics on the dedicated
+benchmark page, and negotiated chunk size are unchanged. A rendering regression
+covers both transfer screens and the mini-player with active checksum telemetry.
+
+During a manual transfer, click plain page text and blank areas, scroll the page,
+and open/close the navigation menu. These actions should not cancel the connection.
+The sender may also navigate via the website's internal links and return to its
+sharing screen because its controller lives in the root layout. Navigating away
+from the receiver's download route may dispose its controller and interrupt the
+download; both roles can be interrupted by a full page reload or tab closure.

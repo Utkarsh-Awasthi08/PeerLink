@@ -3,7 +3,6 @@
 import { useEffect, useRef } from 'react';
 import TransferStatus from '@/components/TransferStatus';
 import ProgressBar from '@/components/ProgressBar';
-import ChecksumStatus from '@/components/ChecksumStatus';
 import TransferPath from '@/components/TransferPath';
 import FileUpload from '@/components/FileUpload';
 import FileDownload from '@/components/FileDownload';
@@ -224,9 +223,6 @@ export default function Home() {
                     {sender.isPeerConnected && sender.connectionPath && (
                       <p className="text-xs text-gray-600">Connection: {sender.connectionPath === 'relay' ? 'TURN relay' : 'Direct (P2P)'}</p>
                     )}
-                    {sender.transferChunkSize !== null && (
-                      <p className="text-xs text-gray-500">File chunk size: {sender.transferChunkSize / 1024} KiB</p>
-                    )}
 
                     {Object.keys(sender.fileProgresses).length > 0 && (
                       <ul className="space-y-2">
@@ -247,7 +243,6 @@ export default function Home() {
                             <ProgressBar progress={sender.fileProgresses[i] ?? 0} label={`Sending ${file.name}`}
                               paused={sender.isPaused && !sender.completedFiles.has(i)} trackClass="h-1.5 bg-gray-200"
                               barClass={sender.completedFiles.has(i) ? 'bg-emerald-500' : sender.queuedFiles.has(i) ? 'bg-amber-400' : 'bg-blue-500'} />
-                            <ChecksumStatus progress={sender.checksumProgresses[sender.manifest[i]?.id]} name={file.name} />
                           </li>
                         ))}
                       </ul>

@@ -4,7 +4,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePeerLink } from '@/hooks/usePeerLink';
 import TransferStats from '@/components/TransferStats';
 import TransferStatus from '@/components/TransferStatus';
-import ChecksumStatus from '@/components/ChecksumStatus';
 import { requestBrowserDownload } from '@/lib/peer/browserDownload';
 import toast from 'react-hot-toast';
 import { FiShield, FiLock, FiDownload, FiFile, FiClock, FiX, FiFolder } from 'react-icons/fi';
@@ -36,8 +35,6 @@ export default function DownloadPage() {
     retryConnection,
     consumeReceivedFile,
     progress,
-    checksumProgresses,
-    transferChunkSize,
     isPaused,
     speedBytesPerSec,
     etaSeconds,
@@ -164,9 +161,6 @@ export default function DownloadPage() {
             retry={canRetryConnection ? retryConnection : undefined} />
           {isPeerConnected && connectionPath && (
             <p className="mt-2 text-xs text-gray-600">Connection: {connectionPath === 'relay' ? 'TURN relay' : 'Direct (P2P)'}</p>
-          )}
-          {transferChunkSize !== null && (
-            <p className="text-xs text-gray-500">File chunk size: {transferChunkSize / 1024} KiB</p>
           )}
         </div>
 
@@ -326,7 +320,6 @@ export default function DownloadPage() {
                         />
                       </div>
                     )}
-                    <ChecksumStatus progress={checksumProgresses[file.id]} name={file.name} />
                   </li>
                 );
               })}

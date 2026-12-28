@@ -146,16 +146,41 @@ test('progress bar has a label and bounded paused value, without per-chunk live 
  assert.equal(normalizedProgress(NaN),0);
  assert.equal(normalizedProgress(-4),0);
 });
-test('checksum display distinguishes source preparation from transfer and retains the completed duration',()=>{
- const {load}=createLoader();
- const Checksum=load('@/components/ChecksumStatus').default;
- const progress={checkedBytes:25,totalBytes:100,elapsedMs:2345,complete:false};
- const active=renderToStaticMarkup(createElement(Checksum,{name:'video.mov',progress}));
- assert.match(active,/25%.*2\.35s checking/);
- assert.match(active,/aria-label="Source checksum for video.mov"/);
- const finished=renderToStaticMarkup(createElement(Checksum,{name:'video.mov',progress:{...progress,checkedBytes:100,complete:true}}));
- assert.match(finished,/Source checksum finished/);assert.match(finished,/2\.35s/);
- assert.doesNotMatch(finished,/role="progressbar"/);
+test('transfer screens keep file progress but hide checksum progress and chunk size',()=>{
+ const {load:loadState}=createLoader();
+ const state=new (loadState('@/lib/peer/state').PeerStore)().getSnapshot();
+ const checksum={checkedBytes:2,totalBytes:file.size,elapsedMs:2345,complete:false};
+ const active={...state,status:'Transferring file…',statusKind:'transferring',isStreaming:true,
+  isPeerConnected:true,connectionPath:'direct',code:'aaaaaaaaaa',manifest:[file],
+  fileProgresses:{0:25},progress:25,checksumProgresses:{[file.id]:checksum},transferChunkSize:256*1024,
+  speedBytesPerSec:1024*1024,etaSeconds:10};
+ const sender={...active};
+ const receiver={...active,downloadingIndex:0};
+ const {load}=createLoader({},{
+  '@/context/PeerLinkContext':{usePeerLinkContext:()=>({
+   sender,isSharing:true,activeTab:'upload',selectedFiles:[new File(['abcdefgh'],file.name)],
+  })},
+  '@/hooks/usePeerLink':{usePeerLink:()=>receiver},
+  'next/navigation':{usePathname:()=>'/about',useRouter:()=>({push(){}})},
+ });
+ const Home=load('@/app/page').default;
+ const Download=load('@/app/d/[code]/page').default;
+ const Mini=load('@/components/TransferMiniPlayer').default;
+ const send=renderToStaticMarkup(createElement(Home));
+ const receive=renderToStaticMarkup(createElement(Download));
+ const mini=renderToStaticMarkup(createElement(Mini));
+ assert.match(send,/aria-label="Sending video.mov"/);
+ assert.match(receive,/aria-label="Downloading video.mov"/);
+ assert.match(receive,/1.0 MB\/s/);
+ assert.match(receive,/10s left/);
+ assert.match(mini,/Overall transfer progress/);
+ for(const html of [send,receive,mini]){
+  assert.doesNotMatch(html,/File chunk size|Source checksum|Checking checksum|2\.35s/i);
+ }
+ sender.statusKind='preparing';
+ const preparing=renderToStaticMarkup(createElement(Mini));
+ assert.match(preparing,/Preparing transfer/);
+ assert.doesNotMatch(preparing,/Source checksum|Checking checksum|2\.35s/i);
 });
 test('Next config has no file proxy rewrites, retains invite privacy headers and rejects production localhost',async()=>{
  const configPath=fileURLToPath(new URL('../next.config.ts',import.meta.url));

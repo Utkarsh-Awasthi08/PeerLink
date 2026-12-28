@@ -4,7 +4,6 @@ import { useEffect, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { usePeerLinkContext } from '@/context/PeerLinkContext';
 import { FiUserX } from 'react-icons/fi';
-import { checksumPercent } from './ChecksumStatus';
 
 function formatBytes(bytes: number): string {
   if (bytes === 0) return '0 B';
@@ -55,7 +54,6 @@ export default function TransferMiniPlayer() {
   const eta             = sender.etaSeconds;
   const fileCount       = selectedFiles.length;
   const completedCount  = sender.completedFiles.size;
-  const checking = Object.values(sender.checksumProgresses).find(p => !p.complete);
 
   // Overall progress across all files
   const totalProgress = (() => {
@@ -78,8 +76,8 @@ export default function TransferMiniPlayer() {
   } else if (isPaused) {
     label    = 'Transfer paused';
     dotColor = 'yellow';
-  } else if (isStreaming && checking && sender.statusKind === 'preparing') {
-    label = `Checking checksum · ${checksumPercent(checking)}% · ${(checking.elapsedMs / 1000).toFixed(2)}s`;
+  } else if (isStreaming && sender.statusKind === 'preparing') {
+    label = 'Preparing transfer…';
     dotColor = 'yellow';
   } else if (isStreaming) {
     // Always show speed and ETA — even during a brief 0-byte tick the hook
@@ -129,7 +127,6 @@ export default function TransferMiniPlayer() {
       <span aria-hidden="true" title={label} className="truncate flex-1 text-white/90">{label}</span>
       <span role="status" aria-live="polite" aria-atomic="true" className="sr-only">{sender.status}</span>
       {isStreaming && <span role="progressbar" aria-label="Overall transfer progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={totalProgress} className="sr-only" />}
-      {isStreaming && checking && <span role="progressbar" aria-label="Source checksum progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={checksumPercent(checking)} className="sr-only" />}
 
       {/* Return button */}
       <button
