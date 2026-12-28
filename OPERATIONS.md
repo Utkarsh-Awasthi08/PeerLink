@@ -136,12 +136,48 @@ your infrastructure monitoring provider and check Upstash errors, command
 quota, connections and latency. Regular remote scrapes can keep a free Render
 service awake, consuming free instance hours; monitor hosting usage.
 
-**TURN:** No TURN service is provisioned or changed by this branch. The
-signaling backend cannot measure the data path or relay provider's charges.
-When TURN is provisioned, configure provider-side relayed-byte/bandwidth,
-allocation, error and budget alerts (e.g., 70% and 90% of the chosen monthly
-budget). Never expose permanent TURN credentials to browsers. No TURN-cost
-alert can be active without a provider and budget.
+### Cloudflare TURN operations
+
+The backend mints temporary credentials through Cloudflare only when a claimed
+room has both peers. TURN issuance is gated by exact WebSocket room/role ownership,
+another owner check after the provider call, the existing signaling limits and a
+shared Redis issuance budget (not reset by backend redeploys):
+
+| Limit | Value |
+|---|---|
+| Account-wide credential requests | 120 per minute across backend instances |
+| Per resolved IP | 24 requests per minute |
+| Per room | 12 requests per minute |
+| Concurrent provider calls | 8 per backend instance |
+| Provider call / browser wait | 4 seconds / 6 seconds |
+| Credential lifetime | 21600 seconds by default; 60–21600 seconds configurable |
+
+The provider call has no automatic retry. Failed and timed-out issuance attempts
+consume quota. A denied or unavailable response proceeds with direct ICE only;
+existing WebRTC channels do not depend on successful credential generation.
+New negotiations request fresh credentials. Active relay allocations are not
+refreshed in-place; very long relay sessions can expire and require reconnection.
+The IP limit uses the same trusted-proxy resolution as signaling; unverified
+proxy addresses may group multiple users together.
+
+The counters `peerlink_turn_issued_total`, `peerlink_turn_denied_total` and
+`peerlink_turn_error_total` track credential issuance outcomes without exposing
+secrets, room identifiers or file information. The provided Prometheus rules
+flag repeated provider errors and denial spikes. They do **not** show the
+amount of data relayed. Use the
+[Cloudflare TURN analytics dashboard](https://dash.cloudflare.com/) and
+[provider pricing documentation](https://developers.cloudflare.com/realtime/pricing/)
+to monitor relayed bytes, allocation failures and the monthly free allowance.
+Configure provider/billing notifications where available and review usage regularly.
+
+A public room is not a user account. Someone can create a room and share
+credentials, and already issued credentials can be reused until expiry.
+Redis limits reduce issuance abuse, but cannot prevent all abusive relay traffic
+or enforce a monthly byte cap. Monitor Cloudflare usage and cost (e.g. at 70% and
+90% of the allowance); disable issuance with `TURN_ENABLED=false` and redeploy
+if necessary. That stops new credentials only; for urgent abuse, also manage
+or revoke the affected key through Cloudflare and check active allocations.
+Never expose the key secret to browsers or log the credential response.
 
 ## Canonical production deployment
 
@@ -166,9 +202,13 @@ may require explicit sync because the backend build root is
 | PEERLINK_ALLOWED_ORIGINS | https://p2p-peer-link.vercel.app |
 | PEERLINK_TRUSTED_PROXY_CIDRS | Verified ingress CIDRs, otherwise empty |
 | PEERLINK_METRICS_TOKEN | Random server-only token, otherwise empty |
+| TURN_KEY_ID | Cloudflare TURN key ID, server only |
+| TURN_KEY_API_TOKEN | Cloudflare TURN key secret, server only |
+| TURN_ENABLED | true (false stops new issuance) |
+| TURN_CREDENTIAL_TTL_SECONDS | 21600 by default |
 
 Remove the legacy forwarding boolean from dashboard configuration. Deploy
-backend first, then frontend. Existing files transfer directly; a backend
+backend first, then frontend. File data travels on the WebRTC channel, directly or via TURN; a backend
 redeploy can interrupt the signaling channel, but should not announce an
 intentional sender kick. Refresh stale tabs. `NEXT_PUBLIC_APP_URL` and
 `NEXT_PUBLIC_WS_URL` remain public URLs, not secrets.

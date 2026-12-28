@@ -7,6 +7,8 @@ import com.peerlink.backend.ops.ClientIpResolver;
 import com.peerlink.backend.ops.OpsMetrics;
 import com.peerlink.backend.ops.RedisAbuseGuard;
 import com.peerlink.backend.ops.ReadinessState;
+import com.peerlink.backend.turn.CloudflareTurnService;
+import com.peerlink.backend.turn.TurnQuota;
 import io.github.bucket4j.Bandwidth;
 import io.github.bucket4j.Bucket;
 import io.github.bucket4j.Refill;
@@ -75,15 +77,20 @@ public class SignalingHandler extends TextWebSocketHandler {
     private final ClientIpResolver ips;
     private final OpsMetrics metrics;
     private final ReadinessState readiness;
+    private final CloudflareTurnService turn;
+    private final TurnQuota turnQuota;
 
     public SignalingHandler(RoomRegistry rooms, StringRedisTemplate redis, RedisAbuseGuard guard,
-                            ClientIpResolver ips, OpsMetrics metrics, ReadinessState readiness) {
+                            ClientIpResolver ips, OpsMetrics metrics, ReadinessState readiness,
+                            CloudflareTurnService turn, TurnQuota turnQuota) {
         this.rooms = rooms;
         this.redis = redis;
         this.guard = guard;
         this.ips = ips;
         this.metrics = metrics;
         this.readiness = readiness;
+        this.turn = turn;
+        this.turnQuota = turnQuota;
         scheduler.scheduleWithFixedDelay(() -> {
             long now = System.currentTimeMillis();
             sessions.values().forEach(connection -> {
@@ -223,6 +230,11 @@ public class SignalingHandler extends TextWebSocketHandler {
                     return;
                 }
 
+                if ("turn_request".equals(incoming.type())) {
+                    issueTurn(connection, binding, incoming.payload().intValue());
+                    return;
+                }
+
                 boolean kick = "kick_receiver".equals(incoming.type());
                 String target = rooms.target(binding.code(), binding.role(), connection.owner, kick);
                 if ("not_owner".equals(target)) {
@@ -279,7 +291,7 @@ public class SignalingHandler extends TextWebSocketHandler {
             connection.pendingClaim = null;
             connection.lastSeen = System.currentTimeMillis();
             metrics.roomCreated();
-            send(connection, SignalingMessage.control("room_created", code, role));
+            send(connection, joinedMessage("room_created", code, role));
         } else {
             String result = rooms.claimReceiver(code, connection.owner);
             if ("room_not_found".equals(result) || "room_full".equals(result)) {
@@ -293,9 +305,45 @@ public class SignalingHandler extends TextWebSocketHandler {
             connection.pendingClaim = null;
             connection.lastSeen = System.currentTimeMillis();
             metrics.record(RECEIVER_JOINED);
-            send(connection, SignalingMessage.control("room_joined", code, role));
+            send(connection, joinedMessage("room_joined", code, role));
             publish(result, SignalingMessage.control("join", code, role));
         }
+    }
+
+    private SignalingMessage joinedMessage(String type, String code, String role) {
+        // Advertise capability so new clients can also connect to an older or unconfigured backend.
+        return new SignalingMessage(type, code, role, turn.enabled()
+                ? JSON.createObjectNode().put("turnEnabled", true) : null);
+    }
+
+    private void issueTurn(Connection connection, Binding binding, int requestId) throws IOException {
+        String target = rooms.target(binding.code(), binding.role(), connection.owner, false);
+        if ("not_owner".equals(target)) {
+            reject(connection, UNAUTHORIZED_MESSAGE, new CloseStatus(1008, "Room membership expired or revoked."));
+            return;
+        }
+        var payload = JSON.createObjectNode().put("requestId", requestId);
+        if (!turn.enabled() || target == null || !turnQuota.allow(connection.ip, binding.code())) {
+            metrics.record(TURN_DENIED);
+        } else {
+            var servers = turn.generate();
+            if (servers == null) {
+                metrics.record(TURN_ERROR);
+            } else {
+                // A kick or room replacement can race the provider request, particularly across instances.
+                String stillTarget = rooms.target(binding.code(), binding.role(), connection.owner, false);
+                if ("not_owner".equals(stillTarget)) {
+                    reject(connection, UNAUTHORIZED_MESSAGE, new CloseStatus(1008, "Room membership expired or revoked."));
+                    return;
+                }
+                if (target.equals(stillTarget) && connection.socket.isOpen() && current(connection)) {
+                    payload.set("iceServers", servers);
+                    metrics.record(TURN_ISSUED);
+                } else metrics.record(TURN_DENIED);
+            }
+        }
+        // Private response to the requesting socket, never published through Redis.
+        send(connection, new SignalingMessage("turn_response", binding.code(), binding.role(), payload));
     }
 
     private void send(Connection connection, SignalingMessage message) throws IOException {

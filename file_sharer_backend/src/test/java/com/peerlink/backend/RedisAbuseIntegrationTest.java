@@ -22,6 +22,37 @@ class RedisAbuseIntegrationTest {
         return script;
     }
 
+    @Test void turnIssuanceBudgetIsAtomicAcrossInstancesAndExpires() throws Exception {
+        var first = new LettuceConnectionFactory("127.0.0.1", 6379);
+        var second = new LettuceConnectionFactory("127.0.0.1", 6379);
+        first.afterPropertiesSet(); second.afterPropertiesSet();
+        var a = new StringRedisTemplate(first); var b = new StringRedisTemplate(second);
+        String prefix = "peerlink:test:{" + UUID.randomUUID() + "}:";
+        var keys = List.of(prefix + "global", prefix + "ip:A", prefix + "room:A");
+        var other = List.of(prefix + "global", prefix + "ip:B", prefix + "room:B");
+        var charge = script("charge-turn");
+        var pool = Executors.newFixedThreadPool(8);
+        try {
+            List<Callable<Long>> tasks = new ArrayList<>();
+            for (int i = 0; i < 16; i++) {
+                var client = i % 2 == 0 ? a : b;
+                tasks.add(() -> client.execute(charge, keys, "4", "3", "2"));
+            }
+            int allowed = 0;
+            for (var result : pool.invokeAll(tasks)) if (result.get() == 1L) allowed++;
+            assertEquals(2, allowed);
+            assertEquals(1L, a.execute(charge, other, "4", "3", "2"));
+            assertEquals(1L, b.execute(charge, other, "4", "3", "2"));
+            assertEquals(0L, a.execute(charge, List.of(keys.get(0), keys.get(1), prefix+"room:C"), "4", "3", "2"));
+            assertEquals("4", a.opsForValue().get(keys.get(0)));
+            assertTrue(a.getExpire(keys.get(0)) > 0);
+        } finally {
+            pool.shutdownNow();
+            var cleanup = new HashSet<String>(keys); cleanup.addAll(other); cleanup.add(prefix+"room:C");
+            a.delete(cleanup); first.destroy(); second.destroy();
+        }
+    }
+
     @Test void concurrentAdmissionMessageBudgetAndStaleReleaseAcrossInstances() throws Exception {
         var first = new LettuceConnectionFactory("127.0.0.1", 6379);
         var second = new LettuceConnectionFactory("127.0.0.1", 6379);

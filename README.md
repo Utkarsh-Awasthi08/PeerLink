@@ -62,7 +62,8 @@ These values describe the code, not benchmark results or capacity guarantees.
 | Storage/ACK/idle deadlines | 30 seconds per bounded operation or receive inactivity, excluding sender pause; source checksum progress reports at the start, first new block, about every 0.5 seconds when hashing advances, and completion |
 | Final verification/export | Outer receiver finalization and sender completion ACK each have a 30-second deadline; selected-folder pipe has a separate 120-second internal timeout, **not** a 120-second end-to-end guarantee |
 | Partial checkpoints | v6 checkpoints at 4 MiB boundaries or EOF; eligible for resume for 24 hours; browser storage eviction may remove them earlier |
-| Signaling join / negotiation | 20 seconds / 30 seconds |
+| Signaling join / negotiation | 20 seconds / 30 seconds per negotiation stage; TURN credential wait up to 6 seconds |
+| TURN credential lifetime | 6 hours by default (configurable up to 6 hours); new credentials on renegotiation |
 | Reconnect attempts | Four retries, after 1, 2, 4, 8 seconds; manual retry resets the budget |
 | Signaling heartbeat / server idle | 30 seconds / 180 seconds of inactivity |
 | Redis connection / room lease TTL | 210 seconds / 900 seconds; refreshed by activity, not absolute session duration |
@@ -79,7 +80,8 @@ The React hook is a thin adapter to a session controller. Modules under
 | Module | Responsibility |
 | --- | --- |
 | `controller.ts` | Room lifecycle, reconnect policy and explicit disconnect |
-| `signaling.ts` | WebSocket messages, heartbeat and negotiation deadlines |
+| `signaling.ts` | WebSocket messages, heartbeat, negotiation deadlines and temporary TURN credentials |
+| `turn.ts` | Validate the temporary Cloudflare ICE server list |
 | `webrtc.ts` | Peer connection, ICE candidates and data-channel negotiation |
 | `transferSession.ts` | File manifests, transfer lifecycle, progress, cancellation and resume |
 | `destination.ts`, `browserDownload.ts` | Destination selection, verified export and browser handoff |
@@ -143,6 +145,10 @@ Render backend environment:
   See OPERATIONS.md before enabling forwarded IPs on Render.
 - PEERLINK_METRICS_TOKEN: optional separate server-only metrics bearer token.
 - Optional REDIS_CONNECT_TIMEOUT=30s and REDIS_COMMAND_TIMEOUT=10s.
+- TURN_KEY_ID and TURN_KEY_API_TOKEN: Cloudflare Realtime TURN key ID and key secret;
+  set on Render only, never commit them or put them in Vercel.
+- Optional TURN_ENABLED=true (set false to stop issuing new credentials) and
+  TURN_CREDENTIAL_TTL_SECONDS=21600 (60–21600).
 - Health check path: /ready; shutdown delay: 60 seconds.
 - Canonical Blueprint: repository-root render.yaml.
 
@@ -158,8 +164,7 @@ Public values are compiled into the frontend and need a rebuild after changes.
 
 Refresh **both** sender and receiver tabs after deploying v6; earlier wire versions
 are incompatible and receive an actionable refresh message. Old v5 (and earlier) partial files
-cannot resume under the new checksum format and start from zero. The signaling
-backend is unchanged.
+cannot resume under the new checksum format and start from zero. The TURN upgrade does not change the v6 file-transfer wire format.
 
 For device-local checksum comparisons, open [/checksum-benchmark](https://p2p-peer-link.vercel.app/checksum-benchmark) after deployment.
 The diagnostic compares the original 64 KiB and previous 1 MiB native chains, the
@@ -171,6 +176,42 @@ the service does not independently verify the human identity of each peer or pro
 a separate identity-verification/encryption layer above signaling. Invites are bearer secrets. The signaling backend handles
 connection metadata, not file content. Direct connection availability still depends
 on the networks involved and any configured TURN service.
+
+## Cloudflare TURN
+
+When both room participants begin negotiating, each asks the signaling backend
+for temporary ICE server credentials using its already-joined WebSocket. The backend
+checks the live Redis room owners and shared issuance limits, calls Cloudflare's
+[credential generation API](https://developers.cloudflare.com/realtime/turn/generate-credentials/)
+and replies privately to that socket. Permanent credentials remain on Render.
+No unauthenticated HTTP credential endpoint or static `NEXT_PUBLIC_TURN_*` configuration
+is used. Remove any old public TURN credential variables from Vercel; rotate them
+if they were exposed previously.
+
+WebRTC still uses `iceTransportPolicy: 'all'`, allowing direct paths and a Cloudflare
+relay over UDP, TCP or TLS (including port 443). The browsers select the working
+candidate pair, normally preferring a direct route when possible. The sender and
+receiver show **Connection: Direct (P2P)** or **Connection: TURN relay** when their
+browser provides selected-pair statistics. A gathered TURN candidate alone does not
+mean that file traffic used TURN.
+
+If Cloudflare fails to issue credentials within the bounded wait, direct-only
+negotiation still proceeds. Redis failures continue to fail closed. The credential
+request is made once per new peer negotiation, including reconnection, not per file
+or chunk. Six-hour credentials accommodate long transfers; an uninterrupted relay
+near or beyond this expiry can lose connectivity and need a fresh negotiation.
+There is no in-place rotation of active TURN allocations in this version.
+
+Deploy backend first, then frontend. Refresh both tabs; no new Vercel environment
+variables are required. Try one file on the same Wi-Fi, then one across unrelated
+networks (for example Wi-Fi and mobile data, or two cities). Confirm that the file
+completes, and check the path indicator plus your Cloudflare TURN usage dashboard.
+A successful direct connection is expected on compatible networks; it does not
+prove relayed traffic was used. TURN improves reachability, not guaranteed speed.
+File payloads remain encrypted WebRTC data; the Render backend does not relay them.
+
+See [OPERATIONS.md](OPERATIONS.md) for the shared credential limits, monitoring and
+billing safeguards. Issuance limits are not a hard cap on relayed bytes.
 
 ## Intentional stops and reconnects
 

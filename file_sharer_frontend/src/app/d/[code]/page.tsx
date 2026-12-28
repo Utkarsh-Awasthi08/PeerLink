@@ -45,6 +45,7 @@ export default function DownloadPage() {
     manifest,
     downloadingIndex,
     isPeerConnected,
+    connectionPath,
     requestFile,
     sendQueueSignal,
     cancelTransfer,
@@ -161,6 +162,9 @@ export default function DownloadPage() {
         <div className="mb-6">
           <TransferStatus kind={statusKind} message={status}
             retry={canRetryConnection ? retryConnection : undefined} />
+          {isPeerConnected && connectionPath && (
+            <p className="mt-2 text-xs text-gray-600">Connection: {connectionPath === 'relay' ? 'TURN relay' : 'Direct (P2P)'}</p>
+          )}
           {transferChunkSize !== null && (
             <p className="text-xs text-gray-500">File chunk size: {transferChunkSize / 1024} KiB</p>
           )}

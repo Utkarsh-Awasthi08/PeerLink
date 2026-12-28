@@ -532,3 +532,62 @@ native 64 KiB 29.41 ms; native 1 MiB 18.03 ms; native 4 MiB 20.97 ms;
 incremental WASM 4 MiB 82.35 ms. Matching 4 MiB checksums. Larger
 blocks were not faster than 1 MiB on this run; mobile performance and real
 cross-device speed remain to be measured.
+
+## Cloudflare TURN integration
+
+Tests in `TurnSignalingTest`, `CloudflareTurnServiceTest`, and
+`tests/reconnect.test.mjs` verify that:
+- the permanent API token is sent only to the Cloudflare HTTPS credential API;
+  the response sent to browsers contains temporary credentials only;
+- missing or disabled configuration preserves direct-only operation;
+- a socket cannot mint credentials before joining, in another room or under a
+  false role; a waiting sender without a receiver cannot mint credentials;
+- shared limits prevent provider requests and stale counterpart ownership
+  prevents credential delivery; credentials are never sent through Redis Pub/Sub;
+- provider errors, timeout and invalid ICE server data allow direct negotiation;
+- each new negotiation requests its own credentials, mismatched or late responses
+  are ignored and kicking during the wait cancels negotiation;
+- the selected ICE pair determines the direct/relay label, not the presence of
+  an unused relay candidate.
+
+The opt-in `RedisAbuseIntegrationTest` exercises the atomic shared TURN limit
+with two independent Redis clients and confirms expiry. Run
+`PEERLINK_REDIS_INTEGRATION=true mvn test` with a disposable local Redis.
+Run `npm test`, `npx tsc --noEmit` and a production `npm run build` in the frontend.
+
+Manual deployment verification (after backend and frontend deploy):
+1. In Render, confirm the service has `TURN_KEY_ID` and `TURN_KEY_API_TOKEN`
+   (do not copy values into a screenshot or logs), and `/ready` responds 200.
+2. Refresh both tabs. Connect two devices on the same Wi-Fi and send a small
+   file. Expect success; likely the path label is Direct (P2P).
+3. Repeat from genuinely separate networks (e.g. Mac on Wi-Fi, Android on
+   mobile data, or sender in Lucknow and receiver in Bhopal). Wait for the
+   negotiated path label. On a direct-blocked network expect TURN relay;
+   a direct label is also a valid success if ICE finds a direct path.
+4. Transfer a larger file and verify completion. Disconnect/reconnect the
+   receiver during a disk transfer and confirm the original invite and
+   resume still work, if the browser preserves the partial.
+5. Confirm Cloudflare shows usage for a relayed transfer and Render metrics
+   show credential issuance. A credential issuance alone does not prove
+   TURN relayed data. On Chromium, `chrome://webrtc-internals` can confirm
+   that the selected candidate pair contains a relay candidate. Some browsers
+   do not expose candidate pair stats, so an absent label is not evidence of failure.
+6. On staging, disable TURN with `TURN_ENABLED=false` and redeploy. Confirm
+   local direct transfers still work, the browser does not request credentials
+   and restrictive networks may fail. Restore TURN afterwards.
+
+These automated tests mock the Cloudflare API and browser peer connections;
+they cannot establish a real relay path, validate the deployed secret, or
+test live billing. Never force relay for all production transfers simply to
+test it.
+
+Local verification of this change: 94 frontend tests passed, TypeScript checking
+and the production Next.js build passed. Backend test compilation and packaging
+passed, and 34 unit tests passed through the existing offline reflection harness
+using JUnit assertions and Mockito. Standard Maven Surefire could not run
+because its JUnit platform provider was not cached and Maven Central was
+unavailable. The packaged backend started with dummy TURN configuration,
+/live returned 200 and /ready returned 503 with intentionally unavailable Redis.
+The opt-in real-Redis tests and Prometheus rule tests were not run locally.
+Live Cloudflare credentials, relay traffic and billing still require the manual
+deployment checks above.

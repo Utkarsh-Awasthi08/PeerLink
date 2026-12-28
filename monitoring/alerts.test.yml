@@ -35,3 +35,24 @@ tests:
               severity: warning
             exp_annotations:
               summary: Repeated missing rooms or rejected joins
+  - interval: 30s
+    input_series:
+      - series: 'peerlink_turn_error_total{job="peerlink",instance="test"}'
+        values: '0+2x12'
+      - series: 'peerlink_turn_denied_total{job="peerlink",instance="test"}'
+        values: '0+5x12'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: PeerLinkTurnCredentialErrors
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: Cloudflare TURN credential generation is failing
+      - eval_time: 6m
+        alertname: PeerLinkTurnCredentialDenials
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: TURN credential requests are repeatedly denied

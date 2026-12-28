@@ -17,7 +17,7 @@ const SECTIONS = [
     gradient: 'from-blue-500 to-indigo-600',
     title: 'Connection metadata and service operation',
     paragraphs: [
-      'The signaling backend receives room codes, session membership, SDP offers and answers, ICE candidates, heartbeats and limited connection-failure reports. ICE metadata can contain network addresses. The normal file-transfer protocol sends file names, sizes and bytes through the WebRTC data channel instead of signaling.',
+      'The signaling backend receives room codes, session membership, SDP offers and answers, ICE candidates, heartbeats, temporary TURN credential requests and limited connection-failure reports. ICE metadata can contain network addresses. The normal file-transfer protocol sends file names, sizes and bytes through the WebRTC data channel instead of signaling.',
       'Redis holds temporary room ownership, connection leases and rate-limit counters. IP addresses used for application limits are hashed before being stored in Redis; hashes are not a guarantee of anonymity.',
     ],
   },
@@ -67,9 +67,9 @@ const SECTIONS = [
   {
     icon: FiAlertCircle,
     gradient: 'from-amber-500 to-orange-500',
-    title: 'STUN, optional TURN and network privacy',
+    title: 'STUN, Cloudflare TURN and network privacy',
     paragraphs: [
-      'PeerLink uses public STUN servers to discover possible network paths. The servers, signaling service and connected peer may learn network address and connection information. A TURN relay, if configured, may carry encrypted WebRTC packets and observe traffic metadata. TURN is not provisioned by default, so some networks cannot establish a connection.',
+      'PeerLink uses public STUN servers to discover possible network paths. The servers, signaling service and connected peer may learn network address and connection information. When configured, Cloudflare Realtime TURN issues temporary connection credentials and can carry encrypted WebRTC packets if a direct connection is unavailable. Cloudflare may observe network and traffic metadata. The signaling backend does not send file names or file contents to the credential API.',
       'PeerLink is not an anonymity service. Network providers and hosting infrastructure may observe traffic metadata, and the receiver can keep or redistribute any file you send.',
     ],
   },

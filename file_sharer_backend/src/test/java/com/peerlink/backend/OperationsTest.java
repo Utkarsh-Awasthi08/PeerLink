@@ -3,6 +3,8 @@ package com.peerlink.backend;
 import com.peerlink.backend.controller.HealthController;
 import com.peerlink.backend.controller.MetricsController;
 import com.peerlink.backend.handler.RoomRegistry;
+import com.peerlink.backend.turn.CloudflareTurnService;
+import com.peerlink.backend.turn.TurnQuota;
 import com.peerlink.backend.handler.SignalingHandler;
 import com.peerlink.backend.handler.SignalingProtocol;
 import com.peerlink.backend.ops.*;
@@ -69,7 +71,7 @@ class OperationsTest {
         final RedisAbuseGuard guard = mock(RedisAbuseGuard.class);
         final OpsMetrics metrics = new OpsMetrics();
         final ReadinessState readiness = mock(ReadinessState.class);
-        final SignalingHandler handler = new SignalingHandler(rooms, redis, guard, new ClientIpResolver(""), metrics, readiness);
+        final SignalingHandler handler = new SignalingHandler(rooms, redis, guard, new ClientIpResolver(""), metrics, readiness, mock(CloudflareTurnService.class),mock(TurnQuota.class));
         Fixture() {
             when(readiness.ready()).thenReturn(true);
             when(guard.admit(anyString(), anyString())).thenReturn(true);

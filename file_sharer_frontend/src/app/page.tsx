@@ -221,6 +221,9 @@ export default function Home() {
                   <div className="space-y-4">
                     <TransferStatus kind={sender.statusKind} message={sender.status}
                       retry={sender.canRetryConnection ? sender.retryConnection : undefined} />
+                    {sender.isPeerConnected && sender.connectionPath && (
+                      <p className="text-xs text-gray-600">Connection: {sender.connectionPath === 'relay' ? 'TURN relay' : 'Direct (P2P)'}</p>
+                    )}
                     {sender.transferChunkSize !== null && (
                       <p className="text-xs text-gray-500">File chunk size: {sender.transferChunkSize / 1024} KiB</p>
                     )}

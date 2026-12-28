@@ -84,3 +84,17 @@ groups:
           severity: warning
         annotations:
           summary: A Redis claim cleanup failed; lease expiry is the fallback
+      - alert: PeerLinkTurnCredentialErrors
+        expr: sum(increase(peerlink_turn_error_total{job="peerlink"}[5m])) > 5
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Cloudflare TURN credential generation is failing
+      - alert: PeerLinkTurnCredentialDenials
+        expr: sum(increase(peerlink_turn_denied_total{job="peerlink"}[5m])) > 20
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: TURN credential requests are repeatedly denied

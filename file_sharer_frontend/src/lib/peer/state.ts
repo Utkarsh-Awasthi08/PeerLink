@@ -1,3 +1,4 @@
+import type { ConnectionPath } from './webrtc';
 import type { ChecksumProgress, TransferFile } from '@/lib/transfer/protocol.mjs';
 
 export type Role = 'sender' | 'receiver';
@@ -24,6 +25,7 @@ export interface PeerState {
   speedBytesPerSec: number;
   etaSeconds: number | null;
   isPeerConnected: boolean;
+  connectionPath: ConnectionPath | null;
   manifest: TransferFile[];
   downloadingIndex: number | null;
   isStreaming: boolean;
@@ -41,7 +43,7 @@ function initial(code?: string): PeerState {
   return {
     code: code || null, status: 'Idle', statusKind: 'idle', canRetryConnection: false,
     progress: 0, fileProgresses: {}, checksumProgresses: {}, transferChunkSize: null, isPaused: false, speedBytesPerSec: 0, etaSeconds: null,
-    isPeerConnected: false, manifest: [], downloadingIndex: null, isStreaming: false,
+    isPeerConnected: false, connectionPath: null, manifest: [], downloadingIndex: null, isStreaming: false,
     queuedFiles: new Set(), completedFiles: new Set(), receivedFile: null,
     cancelledTransferVersion: 0, storageFallbackIndex: null, downloadDirectoryName: null,
     autoDownloadAllowed: true, roomTimeRemaining: null,

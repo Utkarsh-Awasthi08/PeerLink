@@ -2,12 +2,27 @@ const ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
 ];
-if (process.env.NEXT_PUBLIC_TURN_URL) {
-  ICE_SERVERS.push({
-    urls: process.env.NEXT_PUBLIC_TURN_URL,
-    username: process.env.NEXT_PUBLIC_TURN_USERNAME,
-    credential: process.env.NEXT_PUBLIC_TURN_CREDENTIAL,
-  });
+export type ConnectionPath = 'direct' | 'relay';
+
+/** Use the actually selected candidate pair, not the mere presence of a relay candidate. */
+export function selectedConnectionPath(report: RTCStatsReport): ConnectionPath | null {
+  type CandidateStat = RTCStats & {
+    selectedCandidatePairId?: string; localCandidateId?: string; remoteCandidateId?: string;
+    state?: string; selected?: boolean; nominated?: boolean;
+  };
+  const entries: CandidateStat[] = [];
+  report.forEach(stat => entries.push(stat));
+  const selectedIds = entries.filter(s => s.type === 'transport' && s.selectedCandidatePairId)
+    .map(s => s.selectedCandidatePairId);
+  const pairs = selectedIds.length
+    ? entries.filter(s => s.type === 'candidate-pair' && selectedIds.includes(s.id))
+    : entries.filter(s => s.type === 'candidate-pair' && s.state === 'succeeded' && (s.selected || s.nominated));
+  if (pairs.length !== 1) return null;
+  const local = report.get(pairs[0].localCandidateId ?? '');
+  const remote = report.get(pairs[0].remoteCandidateId ?? '');
+  if (local?.candidateType === 'relay' || remote?.candidateType === 'relay') return 'relay';
+  const directTypes = ['host', 'srflx', 'prflx'];
+  return directTypes.includes(local?.candidateType) && directTypes.includes(remote?.candidateType) ? 'direct' : null;
 }
 
 interface Events {
@@ -20,6 +35,7 @@ interface Events {
 export class WebRtcPeer {
   private peer: RTCPeerConnection | null = null;
   private candidates: RTCIceCandidateInit[] = [];
+  private pathTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(private readonly events: Events) {}
 
@@ -27,12 +43,21 @@ export class WebRtcPeer {
 
   get hasPeer() { return this.peer !== null; }
 
-  private create() {
+  private create(turnServers: RTCIceServer[]) {
+    this.stopPathMonitoring();
     const previous = this.peer;
     this.peer = null;
     if (previous) this.candidates = [];
     previous?.close();
-    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    let pc: RTCPeerConnection;
+    try {
+      pc = new RTCPeerConnection({ iceServers: [...ICE_SERVERS, ...turnServers], iceTransportPolicy: 'all' });
+    } catch (error) {
+      if (turnServers.length === 0) throw error;
+      // A browser might reject a supported TURN URL/transport combination.
+      // Preserve direct ICE rather than losing an otherwise viable connection.
+      pc = new RTCPeerConnection({ iceServers: ICE_SERVERS, iceTransportPolicy: 'all' });
+    }
     this.peer = pc;
     pc.onicecandidate = e => {
       if (this.peer === pc && e.candidate) this.events.candidate(e.candidate.toJSON());
@@ -47,8 +72,8 @@ export class WebRtcPeer {
     return pc;
   }
 
-  async offer(): Promise<RTCSessionDescriptionInit | null> {
-    const pc = this.create();
+  async offer(turnServers: RTCIceServer[] = []): Promise<RTCSessionDescriptionInit | null> {
+    const pc = this.create(turnServers);
     this.events.channel(pc.createDataChannel('fileTransfer'));
     const offer = await pc.createOffer();
     if (this.peer !== pc) return null;
@@ -56,8 +81,8 @@ export class WebRtcPeer {
     return this.peer === pc ? offer : null;
   }
 
-  async answer(offer: RTCSessionDescriptionInit): Promise<RTCSessionDescriptionInit | null> {
-    const pc = this.create();
+  async answer(offer: RTCSessionDescriptionInit, turnServers: RTCIceServer[] = []): Promise<RTCSessionDescriptionInit | null> {
+    const pc = this.create(turnServers);
     await pc.setRemoteDescription(offer);
     if (this.peer !== pc) return null;
     await this.flush(pc);
@@ -93,7 +118,32 @@ export class WebRtcPeer {
     }
   }
 
+  monitorPath(update: (path: ConnectionPath | null) => void) {
+    this.stopPathMonitoring();
+    const pc = this.peer;
+    if (!pc) return;
+    let pending = false;
+    const check = async () => {
+      if (pending || this.peer !== pc) return;
+      pending = true;
+      try {
+        const path = selectedConnectionPath(await pc.getStats());
+        if (this.peer === pc && this.pathTimer === timer) update(path);
+      } catch { /* Browser may not expose selected-pair statistics. */ }
+      finally { pending = false; }
+    };
+    const timer = setInterval(check, 5_000);
+    this.pathTimer = timer;
+    void check();
+  }
+
+  stopPathMonitoring() {
+    if (this.pathTimer !== null) clearInterval(this.pathTimer);
+    this.pathTimer = null;
+  }
+
   close() {
+    this.stopPathMonitoring();
     const pc = this.peer;
     this.peer = null;
     this.candidates = [];

@@ -1,6 +1,8 @@
 package com.peerlink.backend;
 
 import com.peerlink.backend.handler.RoomRegistry;
+import com.peerlink.backend.turn.CloudflareTurnService;
+import com.peerlink.backend.turn.TurnQuota;
 import com.peerlink.backend.handler.SignalingHandler;
 import com.peerlink.backend.ops.RedisAbuseGuard;
 import com.peerlink.backend.ops.ClientIpResolver;
@@ -31,7 +33,7 @@ class SessionOwnershipTest {
         when(guard.admit(anyString(),anyString())).thenReturn(true);
         when(guard.charge(anyString(),anyString())).thenReturn(RedisAbuseGuard.Decision.ALLOWED);
         var readiness=mock(ReadinessState.class);when(readiness.ready()).thenReturn(true);
-        return new SignalingHandler(rooms,redis,guard,new ClientIpResolver(""),new OpsMetrics(),readiness);
+        return new SignalingHandler(rooms,redis,guard,new ClientIpResolver(""),new OpsMetrics(),readiness,mock(CloudflareTurnService.class),mock(TurnQuota.class));
     }
     @Test void staleOwnerCannotRenewRoomAndIsClosed() throws Exception {
         var rooms=mock(RoomRegistry.class);var redis=mock(StringRedisTemplate.class);

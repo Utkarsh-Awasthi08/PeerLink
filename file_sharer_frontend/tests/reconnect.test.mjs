@@ -24,7 +24,7 @@ function harness(role='receiver', storage={}, options={}){
   send(s){this.sent.push(JSON.parse(s));}
   close(code=1000,reason=''){if(this.readyState===3)return;this.readyState=3;this.onclose?.({code,reason});}
   open(){this.readyState=1;this.onopen?.();}
-  message(type,payload){this.onmessage?.({data:JSON.stringify({type,code:this.sent.find(m=>m.type==='join')?.code,payload})});}
+  message(type,payload,role=this.sent.find(m=>m.type==='join')?.role){this.onmessage?.({data:JSON.stringify({type,code:this.sent.find(m=>m.type==='join')?.code,role,payload})});}
  }
  class DC {
   readyState='connecting';sent=[];
@@ -40,6 +40,7 @@ function harness(role='receiver', storage={}, options={}){
    // Browsers reject an ICE server URL without a stun:, stuns:, turn: or turns: scheme.
    for(const {urls} of config.iceServers)for(const url of [urls].flat())
     if(!/^(stun|stuns|turn|turns):[^:]+/i.test(url))throw new DOMException('Invalid ICE server URL','SyntaxError');
+   if(options.rejectTurn && config.iceServers.some(s=>s.credential))throw new DOMException('TURN unsupported','NotSupportedError');
    this.config=config;peers.push(this);
   }
   async setRemoteDescription(d){this.remoteDescription=d;}
@@ -388,5 +389,125 @@ test('starting a new share during the old departure handshake never publishes it
   await h.hook.connect('bbbbbbbbbb');await flush();
   assert.equal(dc.readyState,'closed');
   assert.equal(h.hook.manifest[0].name,'new-file.txt');
+ }finally{await h.cleanup();}
+});
+
+const cloudflareIce = [
+ {urls:['stun:stun.cloudflare.com:3478','stun:stun.cloudflare.com:443']},
+ {urls:['turn:turn.cloudflare.com:3478?transport=udp','turns:turn.cloudflare.com:443?transport=tcp'],
+  username:'temporary-user',credential:'temporary-password'}
+];
+const turnRequests = socket => socket.sent.filter(m=>m.type==='turn_request');
+const replyTurn = (socket,servers=cloudflareIce) =>
+ socket.message('turn_response',{requestId:turnRequests(socket).at(-1).payload,iceServers:servers});
+
+test('Cloudflare TURN is requested only for a paired room, before offer and answer; direct ICE stays allowed',async()=>{
+ const sender=harness('sender'),receiver=harness();
+ try{
+  await sender.hook.connect('aaaaaaaaaa');sender.sockets[0].open();
+  sender.sockets[0].message('room_created',{turnEnabled:true});await flush();
+  assert.equal(turnRequests(sender.sockets[0]).length,0);
+  sender.sockets[0].message('join');await flush();
+  assert.equal(turnRequests(sender.sockets[0]).length,1);
+  assert.equal(sender.peers.length,0);
+  replyTurn(sender.sockets[0]);await flush();
+  const offer=sender.sockets[0].sent.find(m=>m.type==='offer');assert.ok(offer);
+  await receiver.hook.connect('aaaaaaaaaa');receiver.sockets[0].open();
+  receiver.sockets[0].message('room_joined',{turnEnabled:true});
+  receiver.sockets[0].message('offer',offer.payload);await flush();
+  assert.equal(turnRequests(receiver.sockets[0]).length,1);
+  assert.equal(receiver.peers.length,0);
+  replyTurn(receiver.sockets[0]);await flush();
+  assert.ok(receiver.sockets[0].sent.find(m=>m.type==='answer'));
+  for(const h of [sender,receiver]){
+   const config=h.peers[0].config;
+   assert.equal(config.iceTransportPolicy,'all');
+   assert.equal(config.iceServers.length,4);
+   assert.equal(config.iceServers.at(-1).credential,'temporary-password');
+   assert.equal([...h.timers.values()].some(t=>t.ms===6000),false);
+  }
+ }finally{await sender.cleanup();await receiver.cleanup();}
+});
+
+test('TURN failure, invalid credentials, and timeout fall back to direct ICE without stopping negotiation',async()=>{
+ for(const outcome of ['empty','invalid','timeout']){
+  const h=harness();
+  try{
+   await h.hook.connect('aaaaaaaaaa');h.sockets[0].open();
+   h.sockets[0].message('room_joined',{turnEnabled:true});
+   h.sockets[0].message('offer',{type:'offer',sdp:'test'});await flush();
+   if(outcome==='timeout'){
+    [...h.timers.values()].find(t=>t.ms===6000).fn();
+   }else replyTurn(h.sockets[0],outcome==='empty'?[]:[{urls:['turn:untrusted.test:443?transport=tcp'],username:'a',credential:'b'}]);
+   await flush();
+   assert.ok(h.sockets[0].sent.find(m=>m.type==='answer'));
+   assert.equal(h.peers[0].config.iceServers.length,2);
+   assert.equal(h.sockets[0].readyState,1);
+   replyTurn(h.sockets[0]);await flush(); // late answer does not create another peer
+   assert.equal(h.peers.length,1);
+  }finally{await h.cleanup();}
+ }
+});
+
+test('unmatched TURN response cannot resolve negotiation and kick cancels pending credential wait',async()=>{
+ const h=harness();
+ try{
+  await h.hook.connect('aaaaaaaaaa');h.sockets[0].open();
+  h.sockets[0].message('room_joined',{turnEnabled:true});
+  h.sockets[0].message('offer',{type:'offer',sdp:'test'});await flush();
+  h.sockets[0].message('turn_response',{requestId:99,iceServers:cloudflareIce});
+  h.sockets[0].message('turn_response',{requestId:1,iceServers:cloudflareIce},'sender');await flush();
+  assert.equal(h.peers.length,0);
+  h.sockets[0].message('kicked');await flush();
+  assert.equal(h.hook.status,'Disconnected by sender.');
+  assert.equal(h.peers.length,0);
+  replyTurn(h.sockets[0]);await flush();
+  assert.equal(h.peers.length,0);
+  assert.equal(h.timers.size,0);
+ }finally{await h.cleanup();}
+});
+
+test('new receiver negotiation on the same sender room obtains fresh credentials',async()=>{
+ const h=harness('sender');
+ try{
+  await h.hook.connect('aaaaaaaaaa');h.sockets[0].open();
+  h.sockets[0].message('room_created',{turnEnabled:true});
+  h.sockets[0].message('join');await flush();replyTurn(h.sockets[0]);await flush();
+  h.sockets[0].message('join');await flush();
+  assert.deepEqual(turnRequests(h.sockets[0]).map(m=>m.payload),[1,2]);
+  h.sockets[0].message('turn_response',{requestId:1,iceServers:cloudflareIce});await flush();
+  assert.equal(h.peers.length,1);
+  replyTurn(h.sockets[0],cloudflareIce.map(s=>({...s,...(s.username?{credential:'fresh'}:{})})));await flush();
+  assert.equal(h.peers.length,2);
+  assert.equal(h.peers[1].config.iceServers.at(-1).credential,'fresh');
+ }finally{await h.cleanup();}
+});
+
+test('selected ICE candidate pair identifies actual relay or direct connection without guessing',()=>{
+ const {load}=createLoader();
+ const {selectedConnectionPath}=load('@/lib/peer/webrtc');
+ const report=new Map([
+  ['transport',{id:'transport',type:'transport',selectedCandidatePairId:'pair'}],
+  ['pair',{id:'pair',type:'candidate-pair',localCandidateId:'local',remoteCandidateId:'remote'}],
+  ['local',{id:'local',type:'local-candidate',candidateType:'host'}],
+  ['remote',{id:'remote',type:'remote-candidate',candidateType:'srflx'}],
+  ['unused',{id:'unused',type:'local-candidate',candidateType:'relay'}],
+ ]);
+ assert.equal(selectedConnectionPath(report),'direct');
+ report.get('remote').candidateType='relay';
+ assert.equal(selectedConnectionPath(report),'relay');
+ report.delete('transport');report.get('pair').nominated=true;report.get('pair').state='succeeded';
+ assert.equal(selectedConnectionPath(report),'relay');
+ report.delete('pair');assert.equal(selectedConnectionPath(report),null);
+});
+
+test('browser rejecting TURN configuration still offers a direct peer',async()=>{
+ const h=harness('sender',{}, {rejectTurn:true});
+ try{
+  await h.hook.connect('aaaaaaaaaa');h.sockets[0].open();
+  h.sockets[0].message('room_created',{turnEnabled:true});h.sockets[0].message('join');await flush();
+  replyTurn(h.sockets[0]);await flush();
+  assert.equal(h.peers.length,1);assert.equal(h.peers[0].config.iceServers.length,2);
+  assert.ok(h.sockets[0].sent.some(m=>m.type==='offer'));
  }finally{await h.cleanup();}
 });

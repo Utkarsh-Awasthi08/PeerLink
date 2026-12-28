@@ -24,3 +24,12 @@ services:
       # Optional; generate a separate random secret to enable the metrics endpoint.
       - key: PEERLINK_METRICS_TOKEN
         sync: false
+      # Cloudflare Realtime TURN credentials (never expose on Vercel).
+      - key: TURN_KEY_ID
+        sync: false
+      - key: TURN_KEY_API_TOKEN
+        sync: false
+      - key: TURN_ENABLED
+        value: "true"
+      - key: TURN_CREDENTIAL_TTL_SECONDS
+        value: "21600"
