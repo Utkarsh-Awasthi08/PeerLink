@@ -191,7 +191,7 @@ may require explicit sync because the backend build root is
 
 | Render setting | Value |
 |---|---|
-| Existing backend public URL | https://peerlink-backend-fl6p.onrender.com |
+| Existing backend public URL | https://{YOUR_BACKEND_DOMAIN}.com |
 | Runtime / root directory | Docker / file_sharer_backend |
 | Dockerfile / context | ./Dockerfile / . |
 | Health-check path | /ready |
