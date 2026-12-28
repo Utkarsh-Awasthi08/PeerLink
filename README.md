@@ -2,8 +2,7 @@
 
 Browser-to-browser file sharing with encrypted WebRTC transport.
 
-- **Frontend:** [p2p-peer-link.vercel.app](https://p2p-peer-link.vercel.app)
-- **Backend:** [peerlink-backend-fl6p.onrender.com](https://peerlink-backend-fl6p.onrender.com)
+- **Website:** [p2p-peer-link.vercel.app](https://p2p-peer-link.vercel.app)
 - **Stack:** Next.js, TypeScript, Spring Boot, Redis, WebRTC and Cloudflare TURN
 
 ## What it does
