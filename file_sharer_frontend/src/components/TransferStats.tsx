@@ -1,6 +1,7 @@
 'use client';
 
 import { FiZap, FiClock } from 'react-icons/fi';
+import { formatTransferSpeed } from '@/lib/peer/transferRate';
 import ProgressBar, { normalizedProgress } from './ProgressBar';
 
 interface TransferStatsProps {
@@ -11,12 +12,6 @@ interface TransferStatsProps {
   isPaused?: boolean;
   isTransferring?: boolean; // when true, always show speed + ETA (even if 0)
   color?: 'blue' | 'green';
-}
-
-function formatSpeed(bps: number): string {
-  if (bps >= 1024 * 1024) return `${(bps / 1024 / 1024).toFixed(1)} MB/s`;
-  if (bps >= 1024) return `${(bps / 1024).toFixed(0)} KB/s`;
-  return `${bps.toFixed(0)} B/s`;
 }
 
 function formatEta(seconds: number): string {
@@ -55,7 +50,7 @@ export default function TransferStats({
           {(isTransferring || speedBytesPerSec > 0) && !isPaused && (
             <span className="flex items-center gap-1">
               <FiZap aria-hidden="true" className="w-3 h-3 text-yellow-500" />
-              {formatSpeed(speedBytesPerSec)}
+              {formatTransferSpeed(speedBytesPerSec)}
             </span>
           )}
 

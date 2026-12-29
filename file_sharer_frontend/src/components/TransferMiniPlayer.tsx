@@ -3,14 +3,8 @@
 import { useEffect, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { usePeerLinkContext } from '@/context/PeerLinkContext';
+import { formatTransferSpeed } from '@/lib/peer/transferRate';
 import { FiUserX } from 'react-icons/fi';
-
-function formatBytes(bytes: number): string {
-  if (bytes === 0) return '0 B';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 function formatEta(seconds: number | null): string {
   if (seconds === null || seconds <= 0) return '';
@@ -82,7 +76,7 @@ export default function TransferMiniPlayer() {
   } else if (isStreaming) {
     // Always show speed and ETA — even during a brief 0-byte tick the hook
     // now emits the last known values, so we never need to hide them.
-    const speedStr = ` · ${formatBytes(speedBps)}/s`;
+    const speedStr = ` · ${formatTransferSpeed(speedBps)}`;
     const etaStr   = eta !== null ? ` · ${formatEta(eta)}` : ' · ...';
     label = `Transferring ${completedCount + 1}/${fileCount} · ${totalProgress}%${speedStr}${etaStr}`;
     dotColor = 'green';

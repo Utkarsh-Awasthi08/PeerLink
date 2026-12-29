@@ -35,6 +35,29 @@ export class TransferSession {
   private paused = false;
   private busy = false;
   private readonly metric = new TransferRate();
+  private metricTimer: ReturnType<typeof setInterval> | null = null;
+  private metricProgress: { bytes: number; total: number } | null = null;
+
+  private resetMetric() {
+    this.metric.reset();
+    this.metricProgress = null;
+    if (this.metricTimer !== null) clearInterval(this.metricTimer);
+    this.metricTimer = null;
+  }
+
+  private sampleProgress(bytes: number, total: number) {
+    if (!this.operation || this.store.getSnapshot().isPaused) return null;
+    this.metricProgress = { bytes, total };
+    if (this.metricTimer === null) {
+      this.metricTimer = setInterval(() => {
+        if (!this.metricProgress || !this.operation || this.store.getSnapshot().isPaused) return;
+        const p = this.metricProgress;
+        const sample = this.metric.sample(performance.now(), p.bytes, p.total);
+        if (sample) this.store.update({ speedBytesPerSec: sample.speed, etaSeconds: sample.eta });
+      }, 500);
+    }
+    return this.metric.sample(performance.now(), bytes, total);
+  }
   private readonly destination = new DownloadDestination();
   private readonly wake = new TransferWakeLock();
 
@@ -44,7 +67,7 @@ export class TransferSession {
   get hasChannel() { return this.channel !== null; }
 
   private finishUI() {
-    this.metric.reset();
+    this.resetMetric();
     this.busy = false;
     this.paused = false;
     this.wake.release();
@@ -55,6 +78,7 @@ export class TransferSession {
   clearResume() { this.resumeId = null; }
 
   private endOperation(preserve: boolean) {
+    this.resetMetric();
     const operation = this.operation;
     this.operation = null;
     if (operation) {
@@ -164,7 +188,7 @@ export class TransferSession {
         this.events.manualDownload();
         this.beginOperation(file);
         const operation = this.operation!;
-        this.metric.reset();
+        this.resetMetric();
         const queued = new Set(this.store.getSnapshot().queuedFiles);
         queued.delete(file.index);
         const completed = new Set(this.store.getSnapshot().completedFiles);
@@ -191,7 +215,7 @@ export class TransferSession {
         };
         if (this.store.getSnapshot().statusKind === 'preparing' && !this.paused)
           this.store.status('transferring', this.role === 'sender' ? 'Sending file…' : 'Receiving file…');
-        const sample = this.metric.sample(performance.now(), bytes, total);
+        const sample = this.sampleProgress(bytes, total);
         if (sample) {
           patch.speedBytesPerSec = sample.speed;
           patch.etaSeconds = sample.eta;
@@ -248,7 +272,7 @@ export class TransferSession {
       end: () => { if (current() && this.role === 'receiver') this.events.ended(); },
       pause: value => {
         if (!current()) return;
-        this.metric.reset();
+        this.resetMetric();
         this.store.update({ isPaused: value, speedBytesPerSec: 0, etaSeconds: null });
         this.store.status(value ? 'paused' : 'transferring', value ? 'Transfer paused.' : 'Transfer resumed.');
       },
@@ -311,7 +335,7 @@ export class TransferSession {
         await sink.abort(operation.preserve);
         return false;
       }
-      this.metric.reset();
+      this.resetMetric();
       const receiving = engine.receive(file, sink);
       registered = engine.receiving?.sink === sink;
       await receiving;
@@ -368,7 +392,7 @@ export class TransferSession {
   pause = () => {
     if (!this.engine?.sending || !this.isOpen) return;
     this.paused = true;
-    this.metric.reset();
+    this.resetMetric();
     this.store.update({ isPaused: true, speedBytesPerSec: 0, etaSeconds: null });
     this.engine.emit({ type: 'pause' });
     this.store.status('paused', 'Transfer paused.');
@@ -377,7 +401,7 @@ export class TransferSession {
   resume = () => {
     if (!this.engine?.sending || !this.isOpen) return;
     this.paused = false;
-    this.metric.reset();
+    this.resetMetric();
     this.store.update({ isPaused: false, speedBytesPerSec: 0, etaSeconds: null });
     this.engine.emit({ type: 'resume' });
     this.store.status('transferring', 'Transfer resumed.');
