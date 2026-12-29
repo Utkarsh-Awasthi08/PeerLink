@@ -22,6 +22,14 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+// Homepage-only signal for search engines; this is the canonical public origin.
+const siteNameJson = JSON.stringify({
+  '@context': 'https://schema.org',
+  '@type': 'WebSite',
+  name: 'PeerLink',
+  url: 'https://p2p-peer-link.vercel.app/',
+}).replace(/</g, '\\u003c');
+
 const FEATURES = [
   {
     icon: FiLayers,
@@ -136,6 +144,7 @@ export default function Home() {
 
   return (
     <div id="transfer" className="min-h-screen bg-[#eef2ff] font-sans">
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: siteNameJson }} />
 
       {/* ── Hero ────────────────────────────────────────────────────────────── */}
       <div className="relative overflow-hidden bg-gradient-to-b from-[#1e3a8a] via-[#1d4ed8] to-[#eef2ff] pt-16 pb-72 px-4 text-center">
