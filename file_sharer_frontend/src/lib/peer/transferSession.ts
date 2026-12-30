@@ -108,11 +108,11 @@ export class TransferSession {
   }
 
   resetPeerProgress() {
-    this.store.update({ progress: 0, fileProgresses: {}, checksumProgresses: {}, transferChunkSize: null, queuedFiles: new Set(), completedFiles: new Set(), storageFallbackIndex: null });
+    this.store.update({ progress: 0, fileProgresses: {}, fileBytes: {}, checksumProgresses: {}, transferChunkSize: null, queuedFiles: new Set(), completedFiles: new Set(), storageFallbackIndex: null });
   }
 
   clearManifest() {
-    this.store.update({ manifest: [], checksumProgresses: {}, transferChunkSize: null, storageFallbackIndex: null });
+    this.store.update({ manifest: [], progress: 0, fileProgresses: {}, fileBytes: {}, checksumProgresses: {}, transferChunkSize: null, storageFallbackIndex: null });
   }
 
   clearSharedFiles() {
@@ -194,7 +194,7 @@ export class TransferSession {
         const completed = new Set(this.store.getSnapshot().completedFiles);
         completed.delete(file.index);
         this.store.update({ queuedFiles: queued, completedFiles: completed, isStreaming: true, progress: 0,
-          fileProgresses: { ...this.store.getSnapshot().fileProgresses, [file.index]: 0 } });
+          fileProgresses: { ...this.store.getSnapshot().fileProgresses, [file.index]: 0 }, fileBytes: { ...this.store.getSnapshot().fileBytes, [file.index]: 0 } });
         this.store.status('preparing', request.offset ? 'Checking the saved source prefix…' : 'Preparing the first checksum block…');
         void engine.sendFile(file, source, request, () => this.paused).catch(error => {
           if (!current() || this.operation !== operation) return;
@@ -212,6 +212,7 @@ export class TransferSession {
         const progress = total ? Math.floor(bytes / total * 100) : 100;
         const patch: Parameters<PeerStore['update']>[0] = {
           progress, fileProgresses: { ...this.store.getSnapshot().fileProgresses, [index]: progress },
+          fileBytes: { ...this.store.getSnapshot().fileBytes, [index]: bytes },
         };
         if (this.store.getSnapshot().statusKind === 'preparing' && !this.paused)
           this.store.status('transferring', this.role === 'sender' ? 'Sending file…' : 'Receiving file…');
@@ -229,14 +230,14 @@ export class TransferSession {
         this.clearResume();
         this.endOperation(false);
         this.finishUI();
-        this.store.update({ progress: 100, fileProgresses: { ...this.store.getSnapshot().fileProgresses, [file.index]: 100 } });
+        this.store.update({ progress: 100, fileProgresses: { ...this.store.getSnapshot().fileProgresses, [file.index]: 100 }, fileBytes: { ...this.store.getSnapshot().fileBytes, [file.index]: file.size } });
         if (browserAccepted === false) return;
         this.store.status('complete', savedToFolder ? 'File verified and saved to the selected folder.' : 'File verified. Browser download requested; check your downloads.');
       },
       sent: file => {
         if (!current()) return;
         this.store.update({ completedFiles: new Set(this.store.getSnapshot().completedFiles).add(file.index),
-          progress: 100, fileProgresses: { ...this.store.getSnapshot().fileProgresses, [file.index]: 100 } });
+          progress: 100, fileProgresses: { ...this.store.getSnapshot().fileProgresses, [file.index]: 100 }, fileBytes: { ...this.store.getSnapshot().fileBytes, [file.index]: file.size } });
         this.store.status('complete', 'File sent successfully and verified.');
       },
       error: (error, protocolClosed = false) => {
@@ -319,7 +320,7 @@ export class TransferSession {
     let setupFinished!: () => void;
     operation.setupDone = new Promise<void>(resolve => { setupFinished = resolve; });
     this.resumeId = file.id;
-    this.store.update({ progress: 0, downloadingIndex: index, storageFallbackIndex: null });
+    this.store.update({ progress: 0, downloadingIndex: index, storageFallbackIndex: null, fileBytes: { ...this.store.getSnapshot().fileBytes, [index]: 0 }, fileProgresses: { ...this.store.getSnapshot().fileProgresses, [index]: 0 } });
     this.store.status('preparing', 'Preparing download…');
     const current = () => this.engine === engine && this.operation === operation && !operation.controller.signal.aborted;
     let sink: Sink | undefined;

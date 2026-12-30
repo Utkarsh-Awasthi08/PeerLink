@@ -14,6 +14,11 @@ import {
 import toast from 'react-hot-toast';
 import { usePeerLink, generateCode, type ReceivedFile, type FileManifestItem } from '@/hooks/usePeerLink';
 
+// Keep distinct files with the same display name and length in different
+// selected subfolders. The wire manifest can then reject conflicting names
+// explicitly instead of silently dropping one of the files.
+const selectionKey = (file: File) => JSON.stringify([file.webkitRelativePath || file.name, file.size, file.lastModified]);
+
 // ─── Re-export types that page.tsx and mini-player need ──────────────────────
 export type { ReceivedFile, FileManifestItem };
 
@@ -80,8 +85,8 @@ export function PeerLinkProvider({ children }: { children: ReactNode }) {
 
   const handleFilesSelected = useCallback((files: File[]) => {
     setSelectedFiles(prev => {
-      const existing = new Set(prev.map(f => `${f.name}-${f.size}`));
-      const uniqueFiles = files.filter(f => !existing.has(`${f.name}-${f.size}`));
+      const existing = new Set(prev.map(selectionKey));
+      const uniqueFiles = files.filter(f => { const key = selectionKey(f); if (existing.has(key)) return false; existing.add(key); return true; });
       
       if (uniqueFiles.length > 0) {
         toast.success(`${uniqueFiles.length} file(s) selected for sharing.`);
@@ -106,9 +111,9 @@ export function PeerLinkProvider({ children }: { children: ReactNode }) {
 
   const handleAddMoreFiles = useCallback((files: File[]) => {
     if (!files.length) return;
-    const existing = new Set(selectedFiles.map(f => `${f.name}-${f.size}`));
+    const existing = new Set(selectedFiles.map(selectionKey));
     const unique = files.filter(f => {
-      const key = `${f.name}-${f.size}`;
+      const key = selectionKey(f);
       if (existing.has(key)) return false;
       existing.add(key);
       return true;

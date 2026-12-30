@@ -1,11 +1,13 @@
 'use client';
 
 import { FiZap, FiClock } from 'react-icons/fi';
-import { formatTransferSpeed } from '@/lib/peer/transferRate';
+import { formatTransferAmount, formatTransferSpeed } from '@/lib/peer/transferRate';
 import ProgressBar, { normalizedProgress } from './ProgressBar';
 
 interface TransferStatsProps {
   progress: number;
+  transferredBytes: number;
+  totalBytes: number;
   label: string;
   speedBytesPerSec: number;
   etaSeconds: number | null;
@@ -24,6 +26,8 @@ function formatEta(seconds: number): string {
 
 export default function TransferStats({
   progress,
+  transferredBytes,
+  totalBytes,
   label,
   speedBytesPerSec,
   etaSeconds,
@@ -42,8 +46,8 @@ export default function TransferStats({
       </div>
 
       {/* Stats row */}
-      <div className="flex items-center justify-between text-xs text-gray-500">
-        <span className="font-semibold text-gray-700">{normalizedProgress(progress)}%</span>
+      <div className="flex flex-wrap gap-2 items-center justify-between text-xs text-gray-500">
+        <span className="font-semibold text-gray-700">{formatTransferAmount(transferredBytes, totalBytes)} · {normalizedProgress(progress)}%</span>
 
         <div className="flex items-center gap-3">
           {/* Transfer speed – always visible once transfer is active */}

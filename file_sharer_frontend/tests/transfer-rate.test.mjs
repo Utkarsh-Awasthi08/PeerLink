@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createLoader} from './helpers/load-ts.mjs';
 
-const {TransferRate, formatTransferSpeed} = createLoader().load('@/lib/peer/transferRate');
+const {TransferRate, formatTransferSpeed, formatTransferAmount} = createLoader().load('@/lib/peer/transferRate');
 
 test('3-second rolling throughput uses byte deltas and real elapsed time; ETA smooths separately', () => {
  const rate = new TransferRate();
@@ -33,4 +33,11 @@ test('resume offsets, pause, long gaps and rewind do not invent throughput', () 
  assert.equal(rate.sample(10200, 200, 100_000_000), null);
  assert.equal(formatTransferSpeed(9_000_000), '9.0 MB/s');
  assert.equal(formatTransferSpeed(500_000), '500 KB/s');
+});
+
+test('actual transferred bytes use the same unit as the total', () => {
+ assert.equal(formatTransferAmount(9_500_000, 117_000_000), '9.5 MB / 117.0 MB');
+ assert.equal(formatTransferAmount(0, 117_000_000), '0.0 MB / 117.0 MB');
+ assert.equal(formatTransferAmount(300, 200), '200 B / 200 B');
+ assert.equal(formatTransferAmount(0, 0), '0 B / 0 B');
 });

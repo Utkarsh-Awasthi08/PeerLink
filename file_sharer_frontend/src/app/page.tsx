@@ -6,6 +6,7 @@ import ProgressBar from '@/components/ProgressBar';
 import TransferPath from '@/components/TransferPath';
 import FileUpload from '@/components/FileUpload';
 import FileDownload from '@/components/FileDownload';
+import { formatFileSize, formatTransferAmount } from '@/lib/peer/transferRate';
 import InviteCode from '@/components/InviteCode';
 import { usePeerLinkContext } from '@/context/PeerLinkContext';
 import toast from 'react-hot-toast';
@@ -15,12 +16,7 @@ import {
   FiLayers, FiRefreshCw, FiUserX,
 } from 'react-icons/fi';
 
-function formatBytes(bytes: number): string {
-  if (bytes === 0) return '0 B';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
+
 
 // Homepage-only signal for search engines; this is the canonical public origin.
 const siteNameJson = JSON.stringify({
@@ -113,6 +109,7 @@ export default function Home() {
   // DOM ref for the hidden file-input — stays local; it refs a DOM node that
   // only exists while this component is mounted, so it cannot live in context.
   const addMoreInputRef = useRef<HTMLInputElement>(null);
+  const addFolderInputRef = useRef<HTMLInputElement>(null);
 
   // URL query-param handling (e.g. ?error=...&tab=download from the /d/ redirect).
   // NOTE: No disconnect() cleanup return — that would kill the transfer on nav!
@@ -135,7 +132,7 @@ export default function Home() {
   const handleAddMoreFiles = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
     handleAddMoreFilesCtx(files);
-    if (addMoreInputRef.current) addMoreInputRef.current.value = '';
+    e.target.value = '';
   };
 
   const handleDownload = (code: string) => { window.location.href = `/d/${code}`; };
@@ -195,7 +192,7 @@ export default function Home() {
                       <div className="space-y-2">
                         <p className="text-xs font-semibold text-gray-400 uppercase tracking-wide">
                           {selectedFiles.length} file{selectedFiles.length > 1 ? 's' : ''} queued &nbsp;·&nbsp;
-                          {formatBytes(selectedFiles.reduce((a, f) => a + f.size, 0))} total
+                          {formatFileSize(selectedFiles.reduce((a, f) => a + f.size, 0))} total
                         </p>
                         <ul className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
                           {selectedFiles.map((file, i) => (
@@ -206,7 +203,7 @@ export default function Home() {
                               </div>
                               <div className="flex-1 min-w-0">
                                 <p className="text-sm font-medium text-gray-700 truncate">{file.name}</p>
-                                <p className="text-xs text-gray-400">{formatBytes(file.size)}</p>
+                                <p className="text-xs text-gray-400">{formatFileSize(file.size)}</p>
                               </div>
                               <button id={`remove-file-${i}`} onClick={() => removeFile(i)} aria-label={`Remove ${file.name}`}
                                 className="p-1 rounded-lg hover:bg-red-50 text-gray-400 hover:text-red-400 transition-colors">
@@ -249,6 +246,7 @@ export default function Home() {
                                 )}
                               </span>
                             </div>
+                            <p className="text-xs text-gray-600 mb-1">{formatTransferAmount(sender.fileBytes[i] ?? 0, file.size)}</p>
                             <ProgressBar progress={sender.fileProgresses[i] ?? 0} label={`Sending ${file.name}`}
                               paused={sender.isPaused && !sender.completedFiles.has(i)} trackClass="h-1.5 bg-gray-200"
                               barClass={sender.completedFiles.has(i) ? 'bg-emerald-500' : sender.queuedFiles.has(i) ? 'bg-amber-400' : 'bg-blue-500'} />
@@ -257,7 +255,7 @@ export default function Home() {
                       </ul>
                     )}
 
-                    <InviteCode port={sender.code} />
+                    {!sender.isPeerConnected && <InviteCode port={sender.code} />}
 
                     {!isSendingDone && sender.isStreaming && (
                       <div className="flex gap-2 mt-4">
@@ -280,6 +278,12 @@ export default function Home() {
                         <button onClick={() => addMoreInputRef.current?.click()}
                           className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl text-sm font-semibold text-blue-600 bg-blue-50 hover:bg-blue-100 border border-blue-200 transition-all active:scale-[.98]">
                           <FiPlusCircle className="w-4 h-4" /> + Add More Files
+                        </button>
+
+                        <input ref={addFolderInputRef} type="file" {...{ webkitdirectory: 'true' }} multiple className="hidden" onChange={handleAddMoreFiles} />
+                        <button onClick={() => addFolderInputRef.current?.click()} disabled={sender.isStreaming}
+                          className="w-full py-2.5 px-4 rounded-xl text-sm font-semibold text-blue-600 bg-blue-50 hover:bg-blue-100 border border-blue-200 disabled:opacity-50">
+                          Add Folder
                         </button>
 
                         {/* ── Peer control strip ────────────────────────────── */}

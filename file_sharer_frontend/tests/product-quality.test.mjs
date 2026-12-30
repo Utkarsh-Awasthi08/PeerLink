@@ -152,7 +152,7 @@ test('transfer screens keep file progress but hide checksum progress and chunk s
  const checksum={checkedBytes:2,totalBytes:file.size,elapsedMs:2345,complete:false};
  const active={...state,status:'Transferring file…',statusKind:'transferring',isStreaming:true,
   isPeerConnected:true,connectionPath:'direct',code:'aaaaaaaaaa',manifest:[file],
-  fileProgresses:{0:25},progress:25,checksumProgresses:{[file.id]:checksum},transferChunkSize:256*1024,
+  fileProgresses:{0:25},fileBytes:{0:2},progress:25,checksumProgresses:{[file.id]:checksum},transferChunkSize:256*1024,
   speedBytesPerSec:1024*1024,etaSeconds:10};
  const sender={...active};
  const receiver={...active,downloadingIndex:0};
@@ -174,6 +174,11 @@ test('transfer screens keep file progress but hide checksum progress and chunk s
  assert.match(receive,/1.0 MB\/s/);
  assert.match(receive,/10s left/);
  assert.match(mini,/Overall transfer progress/);
+ assert.match(mini,/2 B \/ 8 B/);
+ assert.match(send,/2 B \/ 8 B/);
+ assert.match(receive,/2 B \/ 8 B/);
+ assert.doesNotMatch(send,/aaaaaaaaaa/);
+ assert.doesNotMatch(receive,/Room:/);
  for(const html of [send,receive,mini]){
   assert.doesNotMatch(html,/File chunk size|Source checksum|Checking checksum|2\.35s/i);
  }
@@ -245,6 +250,8 @@ test('sender and receiver sessions exchange an actual verified file and release 
   assert.equal(await received.blob.text(),'verified bytes');
   assert.equal(received.id,id);
   assert.equal(senderStore.getSnapshot().completedFiles.has(0),true);
+  assert.equal(senderStore.getSnapshot().fileBytes[0],source.size);
+  assert.equal(receiverStore.getSnapshot().fileBytes[0],source.size);
   receiver.consumeReceivedFile(received);
   assert.equal(receiverStore.getSnapshot().receivedFile,null);
   assert.equal(receiverStore.getSnapshot().downloadingIndex,null);

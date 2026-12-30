@@ -1,9 +1,10 @@
 # PeerLink
 
-Browser-to-browser file sharing with encrypted WebRTC transport.
+Cross-device file sharing with encrypted WebRTC transport.
 
 - **Website:** [p2p-peer-link.vercel.app](https://p2p-peer-link.vercel.app)
 - **Stack:** Next.js, TypeScript, Spring Boot, Redis, WebRTC and Cloudflare TURN
+- **Native prototypes:** [macOS (SwiftUI)](file_sharer_macos/README.md), [Android (Kotlin/Compose)](file_sharer_android/README.md), [Windows (Kotlin/JVM)](file_sharer_windows/README.md)
 
 ## What it does
 

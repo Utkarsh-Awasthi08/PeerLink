@@ -38,3 +38,18 @@ export function formatTransferSpeed(bps: number): string {
   if (bps >= 1000) return `${(bps / 1000).toFixed(0)} KB/s`;
   return `${bps.toFixed(0)} B/s`;
 }
+
+/** Use decimal units consistently with the native apps; show both amounts in the total's unit. */
+export function formatTransferAmount(bytes: number, total: number): string {
+  const scale = total >= 1_000_000 ? 1_000_000 : total >= 1000 ? 1000 : 1;
+  const unit = scale === 1_000_000 ? 'MB' : scale === 1000 ? 'KB' : 'B';
+  const format = (n: number) => (n / scale).toFixed(scale === 1 ? 0 : 1) + ' ' + unit;
+  return format(Math.max(0, Math.min(bytes, total))) + ' / ' + format(total);
+}
+
+/** Decimal file sizes, consistent with the transfer progress and native clients. */
+export function formatFileSize(bytes: number): string {
+  if (bytes >= 1_000_000) return (bytes / 1_000_000).toFixed(1) + ' MB';
+  if (bytes >= 1000) return (bytes / 1000).toFixed(1) + ' KB';
+  return bytes + ' B';
+}

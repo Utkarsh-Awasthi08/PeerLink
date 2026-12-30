@@ -2,21 +2,16 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePeerLink } from '@/hooks/usePeerLink';
+import { formatFileSize } from '@/lib/peer/transferRate';
 import TransferStats from '@/components/TransferStats';
 import TransferStatus from '@/components/TransferStatus';
 import { requestBrowserDownload } from '@/lib/peer/browserDownload';
 import toast from 'react-hot-toast';
 import { FiShield, FiLock, FiDownload, FiFile, FiClock, FiX, FiFolder } from 'react-icons/fi';
 
-function formatBytes(bytes: number): string {
-  if (bytes === 0) return '0 B';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
+
 
 export default function DownloadPage() {
-  const [code, setCode] = useState<string>('');
 
   // Track verified files by transfer ID, not an index that can be reused in another room.
   const [downloadedIds, setDownloadedIds] = useState<Set<string>>(new Set());
@@ -35,6 +30,7 @@ export default function DownloadPage() {
     retryConnection,
     consumeReceivedFile,
     progress,
+    fileBytes,
     isPaused,
     speedBytesPerSec,
     etaSeconds,
@@ -59,7 +55,6 @@ export default function DownloadPage() {
 
   useEffect(() => {
     const pathCode = (window.location.pathname.split('/').pop() || '').toLowerCase();
-    setCode(pathCode);
     connect(pathCode);
 
     return () => {
@@ -146,11 +141,8 @@ export default function DownloadPage() {
           <p className="text-gray-500 text-sm font-medium mt-1">Secure P2P File Transfer</p>
         </div>
 
-        {/* Room + encryption badges */}
+        {/* Encryption badge */}
         <div className="flex flex-wrap gap-2 justify-center mb-6">
-          <div className="text-sm bg-gray-100 text-gray-700 px-3 py-1.5 rounded-full font-mono">
-            Room: <strong className="break-all">{code}</strong>
-          </div>
           <div className="flex items-center gap-1 text-sm bg-green-100 text-green-700 px-3 py-1.5 rounded-full font-semibold">
             <FiLock aria-hidden="true" className="w-3.5 h-3.5" /> Encrypted transport
           </div>
@@ -243,7 +235,7 @@ export default function DownloadPage() {
                       
                       <div className="flex-1 min-w-0">
                         <p className="text-sm font-semibold text-gray-700 truncate">{file.name}</p>
-                        <p className="text-xs text-gray-400">{formatBytes(file.size)}</p>
+                        <p className="text-xs text-gray-400">{formatFileSize(file.size)}</p>
                       </div>
                       
                       <div className="flex-shrink-0 ml-2">
@@ -311,6 +303,8 @@ export default function DownloadPage() {
                       <div className="mt-3">
                         <TransferStats
                           progress={progress}
+                          transferredBytes={fileBytes[file.index] ?? 0}
+                          totalBytes={file.size}
                           label={`Downloading ${file.name}`}
                           isPaused={isPaused}
                           speedBytesPerSec={speedBytesPerSec}

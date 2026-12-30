@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { usePeerLinkContext } from '@/context/PeerLinkContext';
-import { formatTransferSpeed } from '@/lib/peer/transferRate';
+import { formatTransferAmount, formatTransferSpeed } from '@/lib/peer/transferRate';
 import { FiUserX } from 'react-icons/fi';
 
 function formatEta(seconds: number | null): string {
@@ -50,11 +50,9 @@ export default function TransferMiniPlayer() {
   const completedCount  = sender.completedFiles.size;
 
   // Overall progress across all files
-  const totalProgress = (() => {
-    const entries = Object.values(sender.fileProgresses);
-    if (entries.length === 0 || fileCount === 0) return 0;
-    return Math.min(100, Math.round(entries.reduce((a, p) => a + p, 0) / fileCount));
-  })();
+  const totalBytes = selectedFiles.reduce((sum, file) => sum + file.size, 0);
+  const sentBytes = selectedFiles.reduce((sum, file, index) => sum + Math.min(file.size, sender.fileBytes[index] ?? 0), 0);
+  const totalProgress = totalBytes ? Math.floor(sentBytes / totalBytes * 100) : fileCount ? Math.floor(completedCount / fileCount * 100) : 0;
 
   // ── Label & dot colour ───────────────────────────────────────────────────
   type DotColor = 'green' | 'yellow' | 'red' | 'emerald';
@@ -78,7 +76,7 @@ export default function TransferMiniPlayer() {
     // now emits the last known values, so we never need to hide them.
     const speedStr = ` · ${formatTransferSpeed(speedBps)}`;
     const etaStr   = eta !== null ? ` · ${formatEta(eta)}` : ' · ...';
-    label = `Transferring ${completedCount + 1}/${fileCount} · ${totalProgress}%${speedStr}${etaStr}`;
+    label = `Transferring ${completedCount + 1}/${fileCount} · ${formatTransferAmount(sentBytes, totalBytes)}${speedStr}${etaStr}`;
     dotColor = 'green';
   } else if (sender.statusKind === 'cancelled' || sender.statusKind === 'reconnecting' || sender.statusKind === 'connecting') {
     label = sender.status;

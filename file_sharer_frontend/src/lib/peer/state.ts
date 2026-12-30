@@ -19,6 +19,7 @@ export interface PeerState {
   canRetryConnection: boolean;
   progress: number;
   fileProgresses: Record<number, number>;
+  fileBytes: Record<number, number>;
   checksumProgresses: Record<string, ChecksumProgress>;
   transferChunkSize: number | null;
   isPaused: boolean;
@@ -42,7 +43,7 @@ export interface PeerState {
 function initial(code?: string): PeerState {
   return {
     code: code || null, status: 'Idle', statusKind: 'idle', canRetryConnection: false,
-    progress: 0, fileProgresses: {}, checksumProgresses: {}, transferChunkSize: null, isPaused: false, speedBytesPerSec: 0, etaSeconds: null,
+    progress: 0, fileProgresses: {}, fileBytes: {}, checksumProgresses: {}, transferChunkSize: null, isPaused: false, speedBytesPerSec: 0, etaSeconds: null,
     isPeerConnected: false, connectionPath: null, manifest: [], downloadingIndex: null, isStreaming: false,
     queuedFiles: new Set(), completedFiles: new Set(), receivedFile: null,
     cancelledTransferVersion: 0, storageFallbackIndex: null, downloadDirectoryName: null,
