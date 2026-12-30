@@ -8,6 +8,7 @@ public struct SessionState {
     public var status = "Choose Send or Receive."
     public var connected = false
     public var busy = false
+    public var paused = false
     public var canRetry = false
     public var files: [SharedFile] = []
     public var file: SharedFile?
@@ -106,6 +107,24 @@ public final class PeerSession {
                 self.state = SessionState(room: code, role: .sender, status: "Creating a secure room…", files: files)
                 self.connect()
             } catch { self.update(error.localizedDescription) }
+        }
+    }
+    public func addFiles(_ urls: [URL]) {
+        queue.async { [weak self] in
+            guard let self, self.state.role == .sender, self.state.connected, let engine = self.engine, !engine.active else { return }
+            do {
+                let additions = try urls.enumerated().map { try SourceFile(url: $0.element, index: self.sources.count + $0.offset) }
+                try engine.addSources(additions)
+                self.sources += additions; self.state.files = self.sources.map(\.file)
+                self.update("Files added to the room.")
+            } catch { self.update("Could not add files: \(error.localizedDescription)") }
+        }
+    }
+    public func togglePause() {
+        queue.async { [weak self] in
+            guard let self, let engine = self.engine else { return }
+            do { try engine.setPaused(!self.state.paused) }
+            catch { self.peerLost(error.localizedDescription) }
         }
     }
     public func startReceiving(_ code: String) {
@@ -342,6 +361,7 @@ public final class PeerSession {
                 } else { d.discard(); update("Shared files changed; select a file to start again.") }
             }
         case .started(let file):
+            state.paused = false
             state.file = file; state.verified.remove(file.id); state.savedURL = nil; state.bytes = 0
             resetMetric(); state.busy = true; initialProgress = true; metricPaused = false
             beginActivity(); update(state.role == .sender ? "Sending file…" : "Receiving file…")
@@ -356,10 +376,11 @@ public final class PeerSession {
             resetMetric(); state.busy = false; endActivity()
             update(url == nil ? "File sent and verified by the receiver." : "File verified and saved to your chosen location.")
         case .cancelled:
+            state.paused = false
             resetMetric(); partial?.discard(); partial = nil; endActivity(); update("Transfer cancelled. You can request a file again.")
         case .paused(let paused):
-            metricPaused = paused; resetMetric()
-            update(paused ? "Sender paused the transfer." : "Receiving file…")
+            state.paused = paused; metricPaused = paused; resetMetric()
+            update(paused ? "Transfer paused." : (state.role == .sender ? "Sending file…" : "Receiving file…"))
         case .failed(let message, let recoverable):
             if intentional { finishEnd(); return }
             if recoverable { peerLost(message) }
@@ -380,7 +401,7 @@ public final class PeerSession {
         engine = nil
         peer?.close(); peer = nil; candidates = []
         if !preserve { partial?.discard(); partial = nil }
-        state.connected = false; state.busy = false; state.path = nil; resetMetric()
+        state.connected = false; state.busy = false; state.paused = false; state.path = nil; resetMetric()
         endActivity()
     }
     private func peerLost(_ reason: String) {
