@@ -10,7 +10,7 @@ Separate Swift / SwiftUI application for the existing PeerLink service. No new b
 4. **Native experience:** Send/Receive views, Finder selection and save dialog, room code, verified progress, disconnect, retry, and active-transfer App Nap protection.
 5. **Verification and packaging:** unit and protocol interoperability tests, native WebRTC loopback, package an ad-hoc signed app/DMG, document real-device tests and remaining limitations.
 
-The website and backend remain unchanged.
+The website and native apps share the v6 protocol; no backend changes are required. Select folders before creating an invite or add a folder when connected and idle. Nested files are shared individually, not as a recreated directory tree.
 
 ## Architecture
 

@@ -79,6 +79,21 @@ public final class TransferEngine {
         }
     }
 
+    public func addSources(_ additions: [SourceFile]) throws {
+        guard role == .sender, !closed, !active else { throw PeerLinkError.invalid("Wait until the current transfer finishes.") }
+        let combined = sources + additions
+        let files = try Wire.validate(combined.map(\.file))
+        sources = combined; manifest = files
+        try announce()
+    }
+    public func setPaused(_ value: Bool) throws {
+        guard role == .sender, sending != nil, !closed, paused != value else { return }
+        paused = value; touch()
+        try emit(Control(value ? "pause" : "resume", id: sending?.source.file.id))
+        event(.paused(value))
+        if !value { try pump() }
+    }
+
     public func announce() throws {
         guard role == .sender, !closed else { return }
         var m = Control("manifest"); m.files = manifest; try emit(m)
