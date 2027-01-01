@@ -40,7 +40,7 @@ If PowerShell prevents running a local script, use the GitHub workflow rather th
 
 ## Build using GitHub Actions
 
-Pushing `feat/Initial-Windows-App` (including the shared `file_sharer_android/core` project) automatically starts the Windows build. Open **Actions → PeerLink Windows prototype** and select the latest run. Download the artifact **PeerLink-Windows-x64**, extract it, then run PeerLink.exe from the application folder. For manual runs or the optional installer, the workflow must first exist on the default branch. The optional installer input requires WiX on the runner.
+A push to `feat/Initial-Windows-App` starts the Windows build when it changes the Windows app, shared Android core, or workflow. Open **Actions → PeerLink Windows prototype** and select the latest run. After the run succeeds, download **PeerLink-Windows-x64** from the run’s **Artifacts** section, extract it on Windows, then run PeerLink.exe from the application folder. If the run fails, inspect the failed step; an artifact is not guaranteed. For manual runs or the optional installer, the workflow must first exist on the default branch. The optional installer input requires WiX on the runner.
 
 ## Test results and next tests
 

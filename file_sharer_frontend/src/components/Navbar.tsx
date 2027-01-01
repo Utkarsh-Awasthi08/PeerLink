@@ -6,6 +6,7 @@ import { usePathname } from 'next/navigation';
 
 const NAV_LINKS = [
   { label: 'Transfer', href: '/#transfer' },
+  { label: 'Downloads', href: '/downloads' },
   { label: 'About',    href: '/about' },
   { label: 'FAQ',      href: '/faq' },
   { label: 'Privacy',  href: '/privacy' },
@@ -95,7 +96,7 @@ export default function Navbar() {
                 key={label}
                 href={href}
                 id={`nav-${label.toLowerCase()}`}
-                className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all duration-200 ${
+                className={`px-3 lg:px-4 py-2 rounded-lg text-sm font-semibold transition-all duration-200 ${
                   isActive(href)
                     ? 'bg-white/15 text-white'
                     : 'text-blue-200 hover:text-white hover:bg-white/10'
@@ -141,7 +142,7 @@ export default function Navbar() {
       {/* ── Mobile Menu ─────────────────────────────── */}
       <div
         className={`md:hidden overflow-hidden transition-all duration-300 ease-in-out ${
-          menuOpen ? 'max-h-80 opacity-100' : 'max-h-0 opacity-0'
+          menuOpen ? 'max-h-[28rem] opacity-100' : 'max-h-0 opacity-0'
         }`}
       >
         <div className="bg-[#152a6e] border-t border-white/10 px-4 pb-4 pt-2 space-y-1">

@@ -1,0 +1,2 @@
+# Locally prepared release binaries (upload to GitHub Releases, not Git).
+release-dist/

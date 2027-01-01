@@ -11,7 +11,7 @@ const inter = Inter({ subsets: ['latin'] })
 export const metadata: Metadata = {
   metadataBase: new URL('https://p2p-peer-link.vercel.app'),
   title: 'PeerLink - Fast, Secure & Private P2P File Sharing',
-  description: 'Share files between browsers over encrypted WebRTC transport, with verified disk-backed downloads where supported. Browser and network limits apply.',
+  description: 'Share files between browsers and native apps for macOS, Windows and Android over encrypted WebRTC transport, with verified downloads. Device and network limits apply.',
   keywords: ['P2P file sharing', 'WebRTC file transfer', 'peer to peer file share', 'secure file transfer', 'browser file sharing', 'PeerLink'],
   authors: [{ name: 'PeerLink' }],
   verification: {
@@ -19,14 +19,14 @@ export const metadata: Metadata = {
   },
   openGraph: {
     title: 'PeerLink - Fast, Secure & Private P2P File Sharing',
-    description: 'Encrypted browser-to-browser file sharing with verified downloads and no cloud file upload.',
+    description: 'Encrypted cross-device file sharing with native apps and browser support, verified downloads and no cloud file upload.',
     type: 'website',
     siteName: 'PeerLink',
   },
   twitter: {
     card: 'summary_large_image',
     title: 'PeerLink - Fast, Secure & Private P2P File Sharing',
-    description: 'Encrypted browser-to-browser file sharing with verified downloads and no cloud file upload.',
+    description: 'Encrypted cross-device file sharing with native apps and browser support, verified downloads and no cloud file upload.',
   },
 }
 

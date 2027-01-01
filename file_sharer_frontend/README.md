@@ -1,36 +1,38 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# PeerLink website
 
-## Getting Started
+Next.js interface for sharing files with PeerLink browsers and native apps over encrypted WebRTC.
 
-First, run the development server:
+## Run locally
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+From this folder, with Node.js 22+ and the backend running:
+
+```sh
+npm ci
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Create `.env.local`:
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```env
+NEXT_PUBLIC_APP_URL=http://localhost:3000
+NEXT_PUBLIC_WS_URL=ws://localhost:8080/signaling
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Run `npm run dev`, then open http://localhost:3000. See the [project README](../README.md) for backend setup and production environment variables. These public variables must not contain secrets.
 
-## Learn More
+## Features
 
-To learn more about Next.js, take a look at the following resources:
+- Select files or a folder; files in subfolders are listed individually. The receiver does not recreate folder structure or receive empty folders. Duplicate names and manifest limits apply.
+- Add files or a folder after a peer connects when the transfer is idle. The sender can pause, resume or cancel; receivers can request individual files and queue downloads.
+- Show transferred bytes and total size, percentage, recent throughput and estimated time. Room codes are shown to the sender when an invite is needed, rather than throughout an active session.
+- Use direct WebRTC when possible or an encrypted TURN relay when necessary. The backend handles signaling, not file contents; peer identity is not independently verified.
+- Receive to supported browser storage, verify size and a SHA-256 chain, then save. Browser storage and RAM limits apply. Disk-backed checkpoints can allow resume; see the [project README](../README.md).
+- Background tabs or device sleep can slow or interrupt transfers. Keep the sender and receiver available during a transfer.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Checks
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+```sh
+npm test
+npx tsc --noEmit
+```
 
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+The [checksum benchmark](https://p2p-peer-link.vercel.app/checksum-benchmark) measures local reads and hashing, not network speed. The [test plan](../TESTING.md) covers interoperability and manual device checks.

@@ -7,7 +7,7 @@ Separate Swift / SwiftUI application for the existing PeerLink service. No new b
 1. **Foundation:** create an independent Swift package; pin a native WebRTC binary; document wire compatibility.
 2. **Native transport:** connect to the existing signaling WebSocket; exchange SDP and ICE; request short-lived TURN credentials; create an ordered, reliable data channel.
 3. **File protocol:** implement version 6, validated manifests, bounded chunk windows, streaming SHA-256 chain, safe disk writes, cancellation, in-session resume checkpoints and timeouts.
-4. **Native experience:** Send/Receive views, Finder selection and save dialog, room code, verified progress, disconnect, retry, and active-transfer App Nap protection.
+4. **Native experience:** Send/Receive views, Finder selection and save dialog, room code, file/folder selection, pause/resume, verified byte progress, disconnect, retry, and active-transfer App Nap protection.
 5. **Verification and packaging:** unit and protocol interoperability tests, native WebRTC loopback, package an ad-hoc signed app/DMG, document real-device tests and remaining limitations.
 
 The website and native apps share the v6 protocol; no backend changes are required. Select folders before creating an invite or add a folder when connected and idle. Nested files are shared individually, not as a recreated directory tree.
@@ -69,9 +69,9 @@ Optional real production signaling test (creates and closes one empty room; does
 PEERLINK_LIVE_TEST=1 ./scripts/swift-local.sh test --filter NativeTests.testLiveSignalingRoomClaim
 ```
 
-### Prototype test results (30 December 2026)
+### Earlier prototype test results (30 December 2026)
 
-- 12 automated XCTest tests passed: nine core tests, one actual native WebRTC loopback file transfer, one native local WebSocket room/TURN envelope test, and one TURN response validation test.
+- In an earlier run, 12 automated XCTest tests passed: nine core tests, one actual native WebRTC loopback file transfer, one native local WebSocket room/TURN envelope test, and one TURN response validation test.
 - The opt-in live smoke test is skipped by default. When explicitly attempted in the managed execution environment, native DNS resolution of the Render hostname failed. The local native WebSocket test passed; this does not prove the deployed backend connection.
 - The JavaScript transfer engine used by the website interoperated with Swift in **both directions**: 4,194,427 bytes transferred and verified each way.
 - Release app compiled for arm64 and passed strict code-signature validation. Compressed DMG checksum verification passed. The managed environment cannot launch the graphical app through Launch Services; the actual install/window and cross-device tests below must be done on a normal Mac session.
@@ -96,7 +96,7 @@ Use the deployed website and a small file first, then larger files.
 - Improve handling of simultaneous network changes and other unusual reconnect scenarios; the bounded retry and cancellation paths are implemented but not physically verified across devices.
 - Independent peer identity verification (currently WebRTC encrypted transport and room-code signaling trust).
 - Developer ID signing, hardened runtime, notarization, installer verification, universal/Intel build if desired, update mechanism, and dependency security review.
-- Real Android app remains a separate future project.
+- Test the current macOS build with the Android and Windows prototypes as well as the website.
 
 ### Throughput display
 

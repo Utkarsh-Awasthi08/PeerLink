@@ -4,11 +4,14 @@ Cross-device file sharing with encrypted WebRTC transport.
 
 - **Website:** [p2p-peer-link.vercel.app](https://p2p-peer-link.vercel.app)
 - **Stack:** Next.js, TypeScript, Spring Boot, Redis, WebRTC and Cloudflare TURN
-- **Native prototypes:** [macOS (SwiftUI)](file_sharer_macos/README.md), [Android (Kotlin/Compose)](file_sharer_android/README.md), [Windows (Kotlin/JVM)](file_sharer_windows/README.md)
+- **Downloads:** [macOS, Windows and Android apps](https://p2p-peer-link.vercel.app/downloads) — public preview; native apps avoid browser-tab throttling, but device and network limits still apply.
+- **Native apps:** [macOS (SwiftUI)](file_sharer_macos/README.md), [Android (Kotlin/Compose)](file_sharer_android/README.md), [Windows (Kotlin/JVM)](file_sharer_windows/README.md)
 
 ## What it does
 
-- Share multiple files using a private 10-character room code or invite link.
+- Share files or select a folder using a private 10-character room code or invite link.
+- Add files or a folder to an existing session when transfers are idle. Folder contents are shared as individual files; folder structure and empty folders are not recreated. Duplicate names and manifest limits apply.
+- See transferred bytes, file size, progress and recent transfer speed.
 - Let receivers choose individual files or queue downloads.
 - Transfer files directly when possible; use a TURN relay when needed.
 - Pause or cancel a transfer, disconnect a receiver, or generate a new room code.
@@ -20,7 +23,7 @@ Cross-device file sharing with encrypted WebRTC transport.
 1. The sender selects files and creates a room.
 2. The receiver joins with the code or link and chooses a file.
 3. The backend exchanges connection details through WebSocket signaling and Redis.
-4. Browsers negotiate a direct WebRTC connection or a TURN relay.
+4. PeerLink clients negotiate a direct WebRTC connection or a TURN relay.
 5. The sender reads and hashes the file while transferring it; the receiver saves and verifies it.
 
 ## Transfer and storage
@@ -30,9 +33,9 @@ Cross-device file sharing with encrypted WebRTC transport.
 - **Integrity:** A SHA-256 chain uses 4 MiB blocks. Its final value is not a conventional whole-file SHA-256 digest.
 - **Disk storage:** Where supported, OPFS stages the download before verification and export. A selected folder may overwrite an existing file with the same name.
 - **Memory storage:** The default limit is 32 MiB when OPFS is unavailable. An explicit fallback of up to 64 MiB is available for eligible storage-open failures; memory downloads cannot resume.
-- **Resume:** Checkpoints are saved at 4 MiB boundaries or EOF and are eligible for 24 hours. The sender's original tab and source files must remain available. Uncheckpointed bytes may need to be resent.
+- **Resume:** Checkpoints are saved at 4 MiB boundaries or EOF. Browser disk checkpoints can be eligible for up to 24 hours, including after receiver reload; the original sender and source files must remain available. Native prototypes resume while their session process remains alive. Uncheckpointed bytes may need to be resent.
 - **Limits:** Available browser storage, free disk space, memory and network conditions affect transfers. Disk staging and export can require space for two copies.
-- **Background activity:** Browser or device suspension can slow or interrupt a transfer. Continuous background operation is not guaranteed.
+- **Background activity:** Native apps run transfer work outside their interface; Android uses a foreground service and macOS uses an active-transfer power activity. Browser throttling, device sleep, process termination and OS power policies can still slow or interrupt transfers.
 
 ## Connections and security
 
@@ -74,6 +77,8 @@ Cross-device file sharing with encrypted WebRTC transport.
 
 ## Deployment
 
+- See [RELEASING.md](RELEASING.md) for downloadable app packages and signing requirements.
+
 - The root [render.yaml](render.yaml) is the canonical backend deployment configuration.
 - Configure the backend on Render:
   - `REDIS_URL`: Redis connection URL; keep it secret.
@@ -96,6 +101,7 @@ Cross-device file sharing with encrypted WebRTC transport.
 ## Tests and diagnostics
 
 - **Frontend tests:** `cd file_sharer_frontend && npm test`
+- **Native apps:** See each app README for build and test commands. Windows shares the Android Kotlin `core` module.
 - **Backend tests:** `cd file_sharer_backend && mvn test`
 - **Type checking:** `cd file_sharer_frontend && npx tsc --noEmit`
 - **Checksum benchmark:** [/checksum-benchmark](https://p2p-peer-link.vercel.app/checksum-benchmark) compares local read and hash methods without uploading the file. Production transfers use the native implementation.
@@ -109,3 +115,6 @@ Cross-device file sharing with encrypted WebRTC transport.
 - `file_sharer_frontend/src/lib/transfer/` — transfer protocol and storage.
 - `file_sharer_frontend/public/opfs-sync-writer-v6.worker.js` — disk writing and verification worker.
 - `file_sharer_backend/` — Spring Boot signaling, Redis coordination, TURN credentials and operations.
+- `file_sharer_macos/` — SwiftUI macOS prototype.
+- `file_sharer_android/` — Android prototype and shared Kotlin transfer engine.
+- `file_sharer_windows/` — Kotlin/JVM Windows prototype; uses the Android `core` module.

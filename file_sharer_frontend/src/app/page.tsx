@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
+import Link from 'next/link';
 import TransferStatus from '@/components/TransferStatus';
 import ProgressBar from '@/components/ProgressBar';
 import TransferPath from '@/components/TransferPath';
@@ -148,7 +149,7 @@ export default function Home() {
         <div className="pointer-events-none absolute -top-20 -left-20 w-96 h-96 rounded-full bg-white/5 blur-3xl" />
         <div className="pointer-events-none absolute bottom-0 right-0 w-80 h-80 rounded-full bg-sky-300/10 blur-3xl" />
         <p className="text-blue-200 text-xs font-semibold tracking-widest uppercase mb-3">
-          Browser-to-Browser File Sharing
+          Cross-device File Sharing
         </p>
         <h1 className="text-5xl sm:text-6xl font-black tracking-tight text-white">
           PeerLink
@@ -336,6 +337,22 @@ export default function Home() {
       </div>
 
 
+      {!isSharing && (
+        <aside className="mx-auto mt-6 max-w-xl px-4" aria-label="PeerLink native apps">
+          <div className="rounded-2xl border border-blue-200 bg-white p-5 shadow-sm sm:flex sm:items-center sm:gap-4">
+            <div className="flex-1">
+              <h2 className="font-bold text-gray-900">A smoother experience with the PeerLink app</h2>
+              <p className="mt-1 text-sm leading-relaxed text-gray-600">
+                Download for macOS, Windows or Android. Native apps avoid browser-tab throttling, though device and network limits still apply.
+              </p>
+            </div>
+            <Link href="/downloads" className="mt-3 inline-flex shrink-0 items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 sm:mt-0">
+              <FiDownloadCloud aria-hidden="true" /> Get the app
+            </Link>
+          </div>
+        </aside>
+      )}
+
       {/* ── P2P Diagram ──────────────────────────────────────────────────── */}
       <div className="mx-auto max-w-3xl px-4 sm:px-6 pt-14 pb-2">
         <div className="bg-white rounded-3xl shadow-md border border-blue-100 overflow-hidden">
@@ -345,7 +362,7 @@ export default function Home() {
               How PeerLink connects your devices
             </h2>
             <p className="mt-2 text-gray-500 text-sm max-w-md mx-auto leading-relaxed">
-              The signaling backend connects browsers; it does not receive file payloads.
+              The signaling backend connects devices; it does not receive file payloads.
             </p>
           </div>
           <div className="px-4 pb-6 pt-4">
@@ -386,7 +403,7 @@ export default function Home() {
         <div className="mt-16 flex flex-wrap items-center justify-center gap-8 text-sm text-gray-400 font-medium">
           {[
             { e: '🔒', l: 'Encrypted WebRTC transport' },
-            { e: '🌐', l: 'Open Source on GitHub' },
+            { e: '🌐', l: 'Source on GitHub' },
             { e: '✓', l: 'Verified file integrity' },
             { e: '💾', l: 'Disk-backed transfers' },
           ].map(item => (

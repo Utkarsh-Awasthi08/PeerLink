@@ -6,7 +6,7 @@ import {
 
 export const metadata: Metadata = {
   title: 'About PeerLink — The Story Behind the Build',
-  description: 'Learn how PeerLink uses WebRTC and browser storage to share files without uploading them to a cloud file store.',
+  description: 'Learn how PeerLink uses WebRTC across browsers and native apps to share files without uploading them to a cloud file store.',
 };
 
 const TIMELINE = [
@@ -22,7 +22,7 @@ const TIMELINE = [
     phase: 'The Insight',
     title: 'Browsers already had the technology',
     body:
-      'WebRTC gives compatible browsers encrypted data channels, which can connect directly when the network allows it. A signaling service helps the two browsers negotiate the connection; restrictive networks may need a relay.',
+      'WebRTC gives compatible browsers and apps encrypted data channels, which can connect directly when the network allows it. A signaling service helps the two devices negotiate the connection; restrictive networks may need a relay.',
   },
   {
     icon: '🛠️',
@@ -124,13 +124,13 @@ export default function AboutPage() {
               icon: FiLock,
               gradient: 'from-blue-500 to-indigo-600',
               title: 'Privacy First',
-              body: 'The signaling backend does not handle file payloads in the normal transfer path. Browser transport is encrypted, but we do not independently verify peer identity. Keep your invite private.',
+              body: 'The signaling backend does not handle file payloads in the normal transfer path. WebRTC transport is encrypted, but we do not independently verify peer identity. Keep your invite private.',
             },
             {
               icon: FiZap,
               gradient: 'from-indigo-500 to-violet-600',
               title: 'Zero Friction',
-              body: 'No sign-up. No app download. No plugins. Open a browser tab, drop your file, share a code. That\'s it. The receiver doesn\'t even need to visit the homepage.',
+              body: 'No sign-up or mandatory installation. Open a browser tab or download a native app, select a file and share a code. The receiver can choose either an app or the website.',
             },
             {
               icon: FiCode,

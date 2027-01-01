@@ -8,7 +8,7 @@ import { FiChevronDown, FiArrowRight } from 'react-icons/fi';
 const FAQS = [
   {
     q: 'Why peer-to-peer instead of uploading to a cloud server?',
-    a: `PeerLink does not upload file payloads to its signaling backend. WebRTC sends files between browsers, directly where the networks allow it. A configured TURN relay can forward encrypted traffic when direct connections are unavailable. Both devices must stay available for the transfer; this is not permanent cloud storage.`,
+    a: `PeerLink does not upload file payloads to its signaling backend. WebRTC sends files between devices, directly where the networks allow it. A configured TURN relay can forward encrypted traffic when direct connections are unavailable. Both devices must stay available for the transfer; this is not permanent cloud storage.`,
   },
   {
     q: 'Why is the transfer speed lower than my internet speed?',
@@ -28,7 +28,11 @@ const FAQS = [
   },
   {
     q: 'Do I need an account or install anything?',
-    a: `No account, app or browser extension is required. Open PeerLink, select files and share the private 10-character invite. Both parties need a recent browser with WebRTC and working storage for larger downloads. Anyone with the invite may attempt to join the room, so share it only with your intended receiver.`,
+    a: `No account, app or browser extension is required to use the website. Open PeerLink, select files and share the private 10-character invite. Either party can use a compatible browser or the macOS, Windows or Android preview app. Working storage is required for large downloads. Anyone with the invite may attempt to join the room, so share it only with your intended receiver.`,
+  },
+  {
+    q: 'Should I use the website or download the app?',
+    a: `The website is convenient for quick sharing without installation. For larger files or frequent window switching, try the native app from Downloads. Native transfer work runs outside browser tabs, but device sleep, operating system power policies and network conditions can still affect throughput. Apps and browsers can transfer files to one another. Offline transfer is not available yet.`,
   },
   {
     q: 'What happens if one device loses connection mid-transfer?',

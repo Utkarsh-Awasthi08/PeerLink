@@ -1,6 +1,20 @@
-# Dependable transfers: written test plan
+# PeerLink test plan and history
 
-Branch: fix/dependable-transfers
+## Current cross-platform checks
+
+- Website: `cd file_sharer_frontend && npm test && npx tsc --noEmit`.
+- Android/shared core: run `./gradlew :core:test :core:browserInterop :app:assembleDebug` in `file_sharer_android`; see its README for SDK requirements.
+- macOS: run `./scripts/swift-local.sh test` in `file_sharer_macos`; see its README for native WebRTC setup.
+- Windows: run `.\gradlew.bat :core:test test` in `file_sharer_windows` on Windows; the GitHub Actions workflow packages the prototype. Windows builds require `file_sharer_android/core` in the same checkout.
+- Manual acceptance: exercise both directions between website, Mac, Android and Windows; test folders, duplicate names, pause/cancel, reconnect, large files, background behavior, Direct and TURN, and compare source and received file checksums. Nested folders are shared as individual files.
+
+Latest recorded development checks: 103 website tests, 23 shared Kotlin tests, 17 macOS tests with one optional live test skipped, and five Windows desktop tests passed on a Mac. Windows and web/Swift protocol interoperability passed in both directions. These results do not establish that a Windows executable has been built or tested on a Windows PC, nor that the latest Android folder picker has been tested on a device. Re-run suites for the revision being deployed.
+
+## Historical dependable-transfer plan
+
+The sections below record earlier changes, test counts, observations and pending checks from their respective development sessions. Historical versions and results do not describe the current UI or guarantee current deployment status.
+
+Branch at the time: fix/dependable-transfers
 
 ## Automated tests
 
@@ -505,7 +519,7 @@ WASM is deliberately benchmark-only until real mobile results justify a switch.
   the limit is unavailable. The receiver validates the size from v6 metadata
   and its queue/window bounds shrink with smaller messages. The control-message
   limits remain unchanged.
-- Both browsers show the selected file chunk size in the transfer status area.
+- At that time both browsers showed the selected file chunk size in the transfer status area; the current transfer UI hides it.
   The diagnostic now compares native 64 KiB, 1 MiB and 4 MiB with WASM 4 MiB.
 - Refresh both browsers after deployment. v5 and older wire/checkpoint formats
   are incompatible; old partials start again. Interruption within a v6 block
@@ -513,7 +527,7 @@ WASM is deliberately benchmark-only until real mobile results justify a switch.
   aligned network chunk size without changing the checksum algorithm.
 
 For real-device testing, use the same local video and Wi-Fi in both directions,
-then a larger file. Note the displayed chunk size, checksum duration, typical
+then a larger file. Note the negotiated chunk size in diagnostics if available, checksum duration, typical
 download speed, time from Get through verified save, and browser memory if
 available. Repeat with the connection interrupted mid-file, and with pause
 and cancel. Verify the saved file's SHA-256 independently. Repeat the checksum

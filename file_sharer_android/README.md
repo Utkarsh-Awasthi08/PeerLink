@@ -1,6 +1,6 @@
 # PeerLink Android — native prototype
 
-Kotlin + Jetpack Compose, Android 10 (API 29) and newer. Native libwebrtc for transfers; no WebView or JavaScript runtime. The existing web, macOS and backend projects remain unchanged.
+Kotlin + Jetpack Compose, Android 10 (API 29) and newer. Native libwebrtc for transfers; no WebView or JavaScript runtime. The website, macOS and Windows clients use the same v6 wire protocol. Windows also uses this project’s Kotlin `core` module.
 
 ## Implementation phases
 
@@ -8,8 +8,8 @@ Kotlin + Jetpack Compose, Android 10 (API 29) and newer. Native libwebrtc for tr
 2. **Storage and transfer:** Android document picker for sender; MediaStore Downloads for receiver. Stream 4 MiB reads/hash blocks, negotiate up to 256 KiB frames, allow 16 unacknowledged frames. ACK only after successful writes; sync verified checkpoint blocks. Publish only after final size and SHA-256 verification. No full-file memory fallback.
 3. **Connectivity:** Existing production WebSocket signaling, original origin allowlist, native ICE/STUN, temporary Cloudflare TURN credentials when enabled by the backend, bounded retries (1/2/4/8 seconds), reconnect-token room reclaim, deliberate end/cancel barriers, Direct/TURN route indicator.
 4. **Background work:** User-started foreground dataSync service, ongoing notification, active-transfer partial wake lock, bounded incoming native callback queue and one serial transfer executor. The Activity does not own the session.
-5. **Interface:** Send/Receive, multi-file picker and removal, copy invite, Get/Again, verification result, progress, actual payload speed and smoothed ETA, retry, cancel, disconnect and kick.
-6. **Verification:** JVM regression suite, browser and Swift wire interoperability tests; Compose/native Android source compilation. APK packaging and real-device verification remain required.
+5. **Interface:** Send/Receive, file and folder selection and removal, add files/folders while connected and idle, copy invite, Get/Again, verification result, byte progress, actual payload speed and smoothed ETA, pause/resume, retry, cancel, disconnect and kick.
+6. **Verification:** JVM regression suite, browser and Swift wire interoperability tests; Compose/native Android source compilation. Automated checks do not replace current-build APK packaging and real-device verification.
 
 ## Build on your Mac
 
@@ -71,7 +71,7 @@ Automated checks verified in development:
 - Swift ↔ Kotlin: two real protocol-engine tests, each transferring 4,194,427 bytes and comparing the output byte-for-byte.
 - Android source and Compose compiler check using the installed Android SDK and pinned library artifacts; app resources compiled with aapt2.
 
-The workspace's sandbox blocked the Gradle daemon's local socket binding. The tests above were run through the installed Kotlin compiler/JUnit and the native/JS protocol harnesses; the full Gradle APK build and actual-device/instrumented tests have **not** been completed. Run the build above on your Mac to produce the APK.
+The workspace's sandbox blocked the Gradle daemon's local socket binding. The tests above were run through the installed Kotlin compiler/JUnit and the native/JS protocol harnesses; the full Gradle APK build and instrumented device tests for that run were **not** completed. Earlier prototypes were manually exercised on a phone and Mac; repeat acceptance checks with the current build. Run the build above on your Mac to produce the APK.
 
 ### Manual acceptance checklist
 
